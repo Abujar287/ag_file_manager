@@ -141,29 +141,27 @@ const MicroSdCard: React.FC<MicroSdCardProps> = memo(({
         {/* Right Content - 3 Distinct Readable Rows */}
         <div className="flex-1 min-w-0 overflow-hidden flex flex-col justify-center gap-0.5 sm:gap-1">
           {/* Row 1: Storage Name */}
-          <div className="flex items-center justify-between gap-0.5 min-w-0 w-full overflow-hidden">
-            <h2 className="text-[10px] min-[360px]:text-[10.5px] min-[400px]:text-[11.5px] sm:text-xs font-bold text-white tracking-tight leading-tight truncate min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-1 min-w-0 w-full overflow-hidden">
+            <h2 className="text-[11px] min-[360px]:text-[11.5px] min-[400px]:text-[12.5px] sm:text-sm font-bold text-white tracking-tight leading-tight whitespace-nowrap overflow-hidden">
               {title}
             </h2>
             {isMounted && (
               <ArrowRight
-                size={11}
-                className="text-slate-400 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0 ml-0.5"
+                size={12}
+                className="text-slate-400 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0"
               />
             )}
           </div>
 
           {/* Row 2: Free Space / Total Space */}
-          <div className="text-[8px] min-[360px]:text-[8.5px] min-[400px]:text-[9.5px] sm:text-[11px] tabular-nums leading-tight font-semibold min-w-0 overflow-hidden">
+          <div className="text-[8.5px] min-[360px]:text-[9px] min-[400px]:text-[10px] sm:text-xs tabular-nums leading-tight font-semibold min-w-0 overflow-hidden">
             {isMounted ? (
-              <div className="flex items-center gap-0.5 whitespace-nowrap overflow-hidden">
+              <div className="flex items-center gap-1 whitespace-nowrap overflow-hidden">
                 <span className="text-white font-bold shrink-0">
-                  <span className="hidden min-[420px]:inline">{formatBytes(freeBytes, 2)}</span>
-                  <span className="min-[420px]:hidden">{formatBytes(freeBytes, 1)}</span>
+                  {formatBytes(freeBytes, 2)}
                 </span>
                 <span className="text-slate-400 shrink-0">
-                  <span className="hidden min-[420px]:inline">/ {formatBytes(totalBytes, 1)}</span>
-                  <span className="min-[420px]:hidden">/ {formatBytes(totalBytes, 1)}</span>
+                  / {formatBytes(totalBytes, 1)}
                 </span>
               </div>
             ) : (
@@ -175,7 +173,7 @@ const MicroSdCard: React.FC<MicroSdCardProps> = memo(({
 
           {/* Row 3: Free Space in MB */}
           {isMounted && (
-            <div className="text-[8px] min-[360px]:text-[8.5px] min-[400px]:text-[9.5px] sm:text-[11px] text-slate-300 tabular-nums leading-tight font-medium whitespace-nowrap overflow-hidden">
+            <div className="text-[8.5px] min-[360px]:text-[9px] min-[400px]:text-[10px] sm:text-xs text-slate-300 tabular-nums leading-tight font-medium whitespace-nowrap overflow-hidden">
               <span className="text-sky-300 font-bold">{freeMb.toLocaleString()} MB</span> Free
             </div>
           )}
