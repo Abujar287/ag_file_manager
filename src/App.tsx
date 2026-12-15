@@ -251,12 +251,9 @@ export default function App() {
   const leftWrapperRef = useRef<HTMLDivElement>(null);
   const leftPanelRef = useRef<HTMLDivElement>(null);
   const leftBackdropRef = useRef<HTMLDivElement>(null);
-  const rightWrapperRef = useRef<HTMLDivElement>(null);
-  const rightPanelRef = useRef<HTMLDivElement>(null);
-  const rightBackdropRef = useRef<HTMLDivElement>(null);
   const edgeSwipeRef = useRef<{
     active: boolean;
-    mode: 'left_drawer' | 'right_drawer' | 'window_swipe';
+    mode: 'left_drawer' | 'window_swipe';
     startX: number;
     startY: number;
     lastDx: number;
@@ -1992,21 +1989,6 @@ export default function App() {
     }
   }, []);
 
-  const resetRightDrawerDragStyles = useCallback(() => {
-    if (rightWrapperRef.current) {
-      rightWrapperRef.current.style.visibility = '';
-      rightWrapperRef.current.style.pointerEvents = '';
-    }
-    if (rightPanelRef.current) {
-      rightPanelRef.current.style.transition = '';
-      rightPanelRef.current.style.transform = '';
-    }
-    if (rightBackdropRef.current) {
-      rightBackdropRef.current.style.transition = '';
-      rightBackdropRef.current.style.opacity = '';
-    }
-  }, []);
-
   const handleRootTouchStart = useCallback((e: React.TouchEvent) => {
     if (
       e.touches.length !== 1 ||
@@ -2031,16 +2013,11 @@ export default function App() {
     const touch = e.touches[0];
     const EDGE_ZONE_PX = 30;
     const isLeftEdge = touch.clientX <= EDGE_ZONE_PX;
-    const isRightEdge = touch.clientX >= window.innerWidth - EDGE_ZONE_PX;
-    const mode: 'left_drawer' | 'right_drawer' | 'window_swipe' = isLeftEdge
-      ? 'left_drawer'
-      : isRightEdge
-        ? 'right_drawer'
-        : 'window_swipe';
+    const mode: 'left_drawer' | 'window_swipe' = isLeftEdge ? 'left_drawer' : 'window_swipe';
 
     let el = e.target as HTMLElement | null;
     while (el && el !== e.currentTarget) {
-      if ((isLeftEdge || isRightEdge) && el.tagName === 'HEADER') {
+      if (isLeftEdge && el.tagName === 'HEADER') {
         edgeSwipeRef.current = null;
         return;
       }
@@ -2085,7 +2062,6 @@ export default function App() {
     if (Math.abs(dy) > 28 && Math.abs(dy) > Math.abs(dx) * 0.9) {
       edgeSwipeRef.current = null;
       resetLeftDrawerDragStyles();
-      resetRightDrawerDragStyles();
       return;
     }
 
@@ -2110,27 +2086,6 @@ export default function App() {
       return;
     }
 
-    if (state.mode === 'right_drawer') {
-      if (dx < -4 && Math.abs(dx) > Math.abs(dy)) {
-        const panelW = rightPanelRef.current?.offsetWidth || 280;
-        const clamped = Math.max(-panelW, Math.min(0, dx));
-        state.lastDx = clamped;
-        if (rightWrapperRef.current) {
-          rightWrapperRef.current.style.visibility = 'visible';
-          rightWrapperRef.current.style.pointerEvents = 'auto';
-        }
-        if (rightPanelRef.current) {
-          rightPanelRef.current.style.transition = 'none';
-          rightPanelRef.current.style.transform = `translate3d(${panelW + clamped}px, 0, 0)`;
-        }
-        if (rightBackdropRef.current) {
-          rightBackdropRef.current.style.transition = 'none';
-          rightBackdropRef.current.style.opacity = String(Math.min(1, Math.abs(clamped) / panelW));
-        }
-      }
-      return;
-    }
-
     if (state.mode === 'window_swipe') {
       if (Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(dy) * 1.05) {
         state.lastDx = Math.max(-120, Math.min(120, dx));
@@ -2138,7 +2093,6 @@ export default function App() {
     }
   }, [
     resetLeftDrawerDragStyles,
-    resetRightDrawerDragStyles,
   ]);
 
   const handleRootTouchEnd = useCallback((e?: React.TouchEvent) => {
@@ -2160,14 +2114,6 @@ export default function App() {
       resetLeftDrawerDragStyles();
       if (finalDx >= 42) {
         setDrawerOpen(true);
-      }
-      return;
-    }
-
-    if (state.mode === 'right_drawer') {
-      resetRightDrawerDragStyles();
-      if (finalDx <= -42) {
-        setRightMenuOpen(true);
       }
       return;
     }
@@ -2228,7 +2174,6 @@ export default function App() {
     utilityScreen,
     syncScreenSideEffects,
     resetLeftDrawerDragStyles,
-    resetRightDrawerDragStyles,
   ]);
 
   const handleBackActionRef = useRef(handleBackAction);
@@ -2448,9 +2393,6 @@ export default function App() {
         onCloseAllWindows={handleCloseAllWindows}
         rightMenuOpen={rightMenuOpen}
         onRightMenuOpenChange={setRightMenuOpen}
-        rightWrapperRef={rightWrapperRef}
-        rightPanelRef={rightPanelRef}
-        rightBackdropRef={rightBackdropRef}
       />
 
       <div className="flex-1 flex">

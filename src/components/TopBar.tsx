@@ -122,9 +122,6 @@ interface TopBarProps {
   onCloseAllWindows: () => void;
   rightMenuOpen?: boolean;
   onRightMenuOpenChange?: (open: boolean) => void;
-  rightWrapperRef?: React.RefObject<HTMLDivElement | null>;
-  rightPanelRef?: React.RefObject<HTMLDivElement | null>;
-  rightBackdropRef?: React.RefObject<HTMLDivElement | null>;
 }
 
 type OverflowSubmenu = 'root' | 'new' | 'windows';
@@ -150,9 +147,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onCloseAllWindows,
   rightMenuOpen,
   onRightMenuOpenChange,
-  rightWrapperRef,
-  rightPanelRef,
-  rightBackdropRef,
 }) => {
   const [internalMenuOpen, setInternalMenuOpen] = useState(false);
   const menuOpen = rightMenuOpen !== undefined ? rightMenuOpen : internalMenuOpen;
@@ -170,18 +164,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   );
   const searchInputRef = useRef<HTMLInputElement>(null);
   const windowsStripRef = useRef<HTMLDivElement>(null);
-  const localRightWrapperRef = useRef<HTMLDivElement>(null);
-  const localRightPanelRef = useRef<HTMLDivElement>(null);
-  const localRightBackdropRef = useRef<HTMLDivElement>(null);
-  const resolvedRightWrapperRef = rightWrapperRef || localRightWrapperRef;
-  const resolvedRightPanelRef = rightPanelRef || localRightPanelRef;
-  const resolvedRightBackdropRef = rightBackdropRef || localRightBackdropRef;
-  const rightCloseDragRef = useRef<{
-    startX: number;
-    startY: number;
-    lastDx: number;
-    active: boolean;
-  } | null>(null);
+  const menuContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const el = windowsStripRef.current;
@@ -277,63 +260,21 @@ export const TopBar: React.FC<TopBarProps> = ({
     setSubmenu('root');
   };
 
-  const handleRightSidebarTouchStart = (e: React.TouchEvent) => {
-    if (!menuOpen || e.touches.length !== 1) return;
-    rightCloseDragRef.current = {
-      startX: e.touches[0].clientX,
-      startY: e.touches[0].clientY,
-      lastDx: 0,
-      active: true,
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleOutsideClick = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (menuContainerRef.current && target && !menuContainerRef.current.contains(target)) {
+        closeMenu();
+      }
     };
-  };
-
-  const handleRightSidebarTouchMove = (e: React.TouchEvent) => {
-    const state = rightCloseDragRef.current;
-    if (!state || !state.active || e.touches.length !== 1) return;
-    const dx = e.touches[0].clientX - state.startX;
-    const dy = e.touches[0].clientY - state.startY;
-    if (Math.abs(dy) > 26 && Math.abs(dy) > Math.abs(dx) * 0.9) {
-      rightCloseDragRef.current = null;
-      if (resolvedRightPanelRef.current) {
-        resolvedRightPanelRef.current.style.transition = '';
-        resolvedRightPanelRef.current.style.transform = '';
-      }
-      if (resolvedRightBackdropRef.current) {
-        resolvedRightBackdropRef.current.style.transition = '';
-        resolvedRightBackdropRef.current.style.opacity = '';
-      }
-      return;
-    }
-    if (dx > 0 && Math.abs(dx) > Math.abs(dy)) {
-      const panelW = resolvedRightPanelRef.current?.offsetWidth || 280;
-      const clamped = Math.min(panelW, Math.max(0, dx));
-      state.lastDx = clamped;
-      if (resolvedRightPanelRef.current) {
-        resolvedRightPanelRef.current.style.transition = 'none';
-        resolvedRightPanelRef.current.style.transform = `translate3d(${clamped}px, 0, 0)`;
-      }
-      if (resolvedRightBackdropRef.current) {
-        resolvedRightBackdropRef.current.style.transition = 'none';
-        resolvedRightBackdropRef.current.style.opacity = String(Math.max(0, 1 - clamped / panelW));
-      }
-    }
-  };
-
-  const handleRightSidebarTouchEnd = () => {
-    const state = rightCloseDragRef.current;
-    rightCloseDragRef.current = null;
-    if (resolvedRightPanelRef.current) {
-      resolvedRightPanelRef.current.style.transition = '';
-      resolvedRightPanelRef.current.style.transform = '';
-    }
-    if (resolvedRightBackdropRef.current) {
-      resolvedRightBackdropRef.current.style.transition = '';
-      resolvedRightBackdropRef.current.style.opacity = '';
-    }
-    if (state?.active && state.lastDx >= 52) {
-      closeMenu();
-    }
-  };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('touchstart', handleOutsideClick, { passive: true });
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('touchstart', handleOutsideClick);
+    };
+  }, [menuOpen]);
 
   return (
     <header className="sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
@@ -475,262 +416,229 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <Search size={18} />
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen((prev) => !prev);
-                  setSubmenu('root');
-                }}
-                className="w-8 h-9 sm:w-9 sm:h-9 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                aria-label="More options"
-                aria-expanded={menuOpen}
-              >
-                <MoreVertical size={19} />
-              </button>
-            </div>
-          </>
-        )}
-      </div>
+              <div ref={menuContainerRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen((prev) => !prev);
+                    setSubmenu('root');
+                  }}
+                  className="w-8 h-9 sm:w-9 sm:h-9 flex items-center justify-center rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  aria-label="More options"
+                  aria-expanded={menuOpen}
+                >
+                  <MoreVertical size={19} />
+                </button>
 
-      {/* Smooth Right Slide-Over Three-Dot Sidebar */}
-      <div
-        ref={resolvedRightWrapperRef}
-        aria-hidden={!menuOpen}
-        onTouchStart={handleRightSidebarTouchStart}
-        onTouchMove={handleRightSidebarTouchMove}
-        onTouchEnd={handleRightSidebarTouchEnd}
-        onTouchCancel={handleRightSidebarTouchEnd}
-        className={`fixed inset-0 z-50 flex justify-end transition-[visibility] duration-250 ${
-          menuOpen ? 'visible pointer-events-auto' : 'invisible pointer-events-none'
-        }`}
-      >
-        <div
-          ref={resolvedRightBackdropRef}
-          className={`fixed inset-0 bg-black/40 transition-opacity duration-250 ease-out ${
-            menuOpen ? 'opacity-100' : 'opacity-0'
-          }`}
-          onClick={closeMenu}
-          aria-hidden="true"
-        />
-
-        <div
-          ref={resolvedRightPanelRef}
-          className={`relative w-72 max-w-[84vw] h-full z-10 bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col text-sm will-change-transform transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            menuOpen ? 'translate-x-0' : 'translate-x-full'
-          }`}
-        >
-          <div className="px-4 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
-            {submenu === 'root' ? (
-              <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Options
-              </span>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setSubmenu('root')}
-                className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
-              >
-                <span>
-                  ← Back ·{' '}
-                  {submenu === 'new'
-                    ? 'New'
-                    : `Windows (${windows.length}/${maxWindows})`}
-                </span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={closeMenu}
-              className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
-              aria-label="Close options menu"
-            >
-              <X size={18} />
-            </button>
-          </div>
-
-          <div className="flex-1 overflow-y-auto py-2">
-            {submenu === 'root' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setSubmenu('new')}
-                  className="w-full min-h-[44px] px-4 py-2.5 flex items-center justify-between text-left text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80"
-                >
-                  <span>New</span>
-                  <ChevronRight size={16} className="text-slate-400" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    closeMenu();
-                    onOpenViewSort();
-                  }}
-                  className="w-full min-h-[44px] px-4 py-2.5 flex items-center justify-between text-left text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80"
-                >
-                  <span>View &amp; Sort</span>
-                  <SlidersHorizontal size={15} className="text-slate-400" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSubmenu('windows')}
-                  className="w-full min-h-[44px] px-4 py-2.5 flex items-center justify-between text-left text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80"
-                >
-                  <span>
-                    Windows ({windows.length}/{maxWindows})
-                  </span>
-                  <ChevronRight size={16} className="text-slate-400" />
-                </button>
-                <div className="my-1.5 border-t border-slate-100 dark:border-slate-800" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    onCloseOtherWindows();
-                    closeMenu();
-                  }}
-                  disabled={windows.length <= 1}
-                  className="w-full min-h-[44px] px-4 py-2.5 text-left text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80 disabled:opacity-40 disabled:pointer-events-none"
-                >
-                  Close Other Tabs
-                </button>
-              </>
-            )}
-
-            {submenu === 'new' && (
-              <div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onNewItem('folder');
-                    closeMenu();
-                  }}
-                  className="w-full min-h-[44px] px-4 py-2.5 flex items-center gap-3 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80"
-                >
-                  <FolderPlus size={16} className="text-amber-600" />
-                  <span>Folder</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onNewItem('text');
-                    closeMenu();
-                  }}
-                  className="w-full min-h-[44px] px-4 py-2.5 flex items-center gap-3 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80"
-                >
-                  <FilePlus2 size={16} className="text-blue-600" />
-                  <span>Text File</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onNewItem('file');
-                    closeMenu();
-                  }}
-                  className="w-full min-h-[44px] px-4 py-2.5 flex items-center gap-3 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80"
-                >
-                  <File size={16} className="text-slate-500" />
-                  <span>File</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onUploadFiles();
-                    closeMenu();
-                  }}
-                  className="w-full min-h-[44px] px-4 py-2.5 flex items-center gap-3 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80"
-                >
-                  <Upload size={16} className="text-emerald-600" />
-                  <span>Import from Device</span>
-                </button>
-              </div>
-            )}
-
-            {submenu === 'windows' && (
-              <div>
-                <div className="py-1">
-                  {windows.length === 0 ? (
-                    <div className="px-4 py-3 text-xs text-slate-500">
-                      No open windows yet. Open a folder, category, or tool from Home.
-                    </div>
-                  ) : (
-                    windows.map((win) => {
-                      const isActive = !isHomeActive && win.id === activeWindowId;
-                      return (
-                        <div
-                          key={win.id}
-                          className={`px-3 py-2 flex items-center justify-between gap-2 ${
-                            isActive
-                              ? 'bg-blue-50/80 dark:bg-blue-950/30'
-                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/80'
-                          }`}
+                {/* Compact Popup Menu sized to options */}
+                {menuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 top-11 z-50 w-56 sm:w-60 max-h-[calc(100vh-4.5rem)] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl py-1.5 text-sm origin-top-right"
+                  >
+                    {submenu !== 'root' && (
+                      <div className="px-3 py-2 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSubmenu('root')}
+                          className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
                         >
+                          <span>
+                            ← Back ·{' '}
+                            {submenu === 'new'
+                              ? 'New'
+                              : `Windows (${windows.length}/${maxWindows})`}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    {submenu === 'root' && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setSubmenu('new')}
+                          className="w-full min-h-[42px] px-4 py-2 flex items-center justify-between text-left text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80"
+                        >
+                          <span>New</span>
+                          <ChevronRight size={16} className="text-slate-400" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeMenu();
+                            onOpenViewSort();
+                          }}
+                          className="w-full min-h-[42px] px-4 py-2 flex items-center justify-between text-left text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80"
+                        >
+                          <span>View &amp; Sort</span>
+                          <SlidersHorizontal size={15} className="text-slate-400" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSubmenu('windows')}
+                          className="w-full min-h-[42px] px-4 py-2 flex items-center justify-between text-left text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80"
+                        >
+                          <span>
+                            Windows ({windows.length}/{maxWindows})
+                          </span>
+                          <ChevronRight size={16} className="text-slate-400" />
+                        </button>
+                        <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onCloseOtherWindows();
+                            closeMenu();
+                          }}
+                          disabled={windows.length <= 1}
+                          className="w-full min-h-[42px] px-4 py-2 text-left text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80 disabled:opacity-40 disabled:pointer-events-none"
+                        >
+                          Close Other Tabs
+                        </button>
+                      </>
+                    )}
+
+                    {submenu === 'new' && (
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onNewItem('folder');
+                            closeMenu();
+                          }}
+                          className="w-full min-h-[42px] px-4 py-2 flex items-center gap-3 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80"
+                        >
+                          <FolderPlus size={16} className="text-amber-600" />
+                          <span>Folder</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onNewItem('text');
+                            closeMenu();
+                          }}
+                          className="w-full min-h-[42px] px-4 py-2 flex items-center gap-3 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80"
+                        >
+                          <FilePlus2 size={16} className="text-blue-600" />
+                          <span>Text File</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onNewItem('file');
+                            closeMenu();
+                          }}
+                          className="w-full min-h-[42px] px-4 py-2 flex items-center gap-3 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80"
+                        >
+                          <File size={16} className="text-slate-500" />
+                          <span>File</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onUploadFiles();
+                            closeMenu();
+                          }}
+                          className="w-full min-h-[42px] px-4 py-2 flex items-center gap-3 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80"
+                        >
+                          <Upload size={16} className="text-emerald-600" />
+                          <span>Import from Device</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {submenu === 'windows' && (
+                      <div>
+                        <div className="py-1">
+                          {windows.length === 0 ? (
+                            <div className="px-4 py-3 text-xs text-slate-500">
+                              No open windows yet. Open a folder, category, or tool from Home.
+                            </div>
+                          ) : (
+                            windows.map((win) => {
+                              const isActive = !isHomeActive && win.id === activeWindowId;
+                              return (
+                                <div
+                                  key={win.id}
+                                  className={`px-3 py-1.5 flex items-center justify-between gap-2 ${
+                                    isActive
+                                      ? 'bg-blue-50/80 dark:bg-blue-950/30'
+                                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/80'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onSelectWindow(win.id);
+                                      closeMenu();
+                                    }}
+                                    className="flex-1 flex items-center gap-2 text-left min-w-0"
+                                  >
+                                    <span
+                                      className={`w-6 h-6 rounded-md flex items-center justify-center shrink-0 ${
+                                        isActive
+                                          ? 'bg-blue-600 text-white'
+                                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                                      }`}
+                                    >
+                                      {getWindowIcon(win.screen, 13)}
+                                    </span>
+                                    <span className="text-sm font-medium text-slate-800 dark:text-slate-200 truncate">
+                                      {win.title}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onCloseWindow(win.id)}
+                                    className="p-1 text-slate-400 hover:text-rose-600 rounded shrink-0"
+                                    aria-label={`Close ${win.title}`}
+                                  >
+                                    <X size={14} />
+                                  </button>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                        <div className="border-t border-slate-100 dark:border-slate-800 pt-1.5 px-2.5 pb-1 space-y-1">
                           <button
                             type="button"
                             onClick={() => {
-                              onSelectWindow(win.id);
+                              onNewWindow();
                               closeMenu();
                             }}
-                            className="flex-1 flex items-center gap-2 text-left min-w-0"
+                            disabled={windows.length >= maxWindows}
+                            className="w-full px-2.5 py-2 rounded-xl text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-left flex items-center gap-2 disabled:opacity-40 disabled:pointer-events-none"
                           >
-                            <span
-                              className={`w-6 h-6 rounded-md flex items-center justify-center shrink-0 ${
-                                isActive
-                                  ? 'bg-blue-600 text-white'
-                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                              }`}
+                            <Layers size={14} />
+                            <span>
+                              {windows.length >= maxWindows
+                                ? `Max ${maxWindows} Windows Reached`
+                                : '+ New Window'}
+                            </span>
+                          </button>
+                          {windows.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onCloseAllWindows();
+                                closeMenu();
+                              }}
+                              className="w-full px-2.5 py-1.5 rounded-xl text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-left"
                             >
-                              {getWindowIcon(win.screen, 13)}
-                            </span>
-                            <span className="text-sm font-medium text-slate-800 dark:text-slate-200 truncate">
-                              {win.title}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onCloseWindow(win.id)}
-                            className="p-1 text-slate-400 hover:text-rose-600 rounded shrink-0"
-                            aria-label={`Close ${win.title}`}
-                          >
-                            <X size={14} />
-                          </button>
+                              Close All Windows
+                            </button>
+                          )}
                         </div>
-                      );
-                    })
-                  )}
-                </div>
-                <div className="border-t border-slate-100 dark:border-slate-800 pt-2 px-3 pb-2 space-y-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onNewWindow();
-                      closeMenu();
-                    }}
-                    disabled={windows.length >= maxWindows}
-                    className="w-full px-3 py-2.5 rounded-xl text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-left flex items-center gap-2 disabled:opacity-40 disabled:pointer-events-none"
-                  >
-                    <Layers size={14} />
-                    <span>
-                      {windows.length >= maxWindows
-                        ? `Max ${maxWindows} Windows Reached`
-                        : '+ New Window'}
-                    </span>
-                  </button>
-                  {windows.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onCloseAllWindows();
-                        closeMenu();
-                      }}
-                      className="w-full px-3 py-2 rounded-xl text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-left"
-                    >
-                      Close All Windows
-                    </button>
-                  )}
-                </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        </div>
+            </div>
+          </>
+        )}
       </div>
     </header>
   );

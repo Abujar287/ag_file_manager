@@ -1048,9 +1048,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
                   className="min-h-[48px] flex-1 flex flex-col items-center justify-center gap-1 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium"
                 >
                   <Trash2 size={18} />
-                  <span>
-                    Delete Forever{selectedStats.totalBytes > 0 ? ` (${formatBytes(selectedStats.totalBytes, 1)})` : ''}
-                  </span>
+                  <span>Delete Forever</span>
                 </button>
               </>
             ) : (
@@ -1088,9 +1086,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
                   className="min-h-[48px] flex-1 flex flex-col items-center justify-center gap-1 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium"
                 >
                   <Trash2 size={18} />
-                  <span>
-                    Delete{selectedStats.totalBytes > 0 ? ` (${formatBytes(selectedStats.totalBytes, 1)})` : ''}
-                  </span>
+                  <span>Delete</span>
                 </button>
 
                 <button

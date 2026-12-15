@@ -1069,9 +1069,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
               className="flex flex-col items-center gap-1 px-3 py-1.5 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             >
               <Trash2 size={18} />
-              <span className="text-[11px] font-medium">
-                Delete{selectedBytes > 0 ? ` (${formatBytes(selectedBytes, 1)})` : ''}
-              </span>
+              <span className="text-[11px] font-medium">Delete</span>
             </button>
 
             <div className="relative">

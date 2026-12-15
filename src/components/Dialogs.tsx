@@ -2377,7 +2377,7 @@ export const DeleteConfirmDialog: React.FC<DeleteConfirmDialogProps> = ({
   const sizeText =
     totalBytes !== undefined && totalBytes > 0 ? formatBytes(totalBytes, 2) : undefined;
   const sizeMbFormatted =
-    totalBytes !== undefined && totalBytes > 0
+    totalBytes !== undefined && totalBytes >= 1024 * 1024
       ? `${Math.round(totalBytes / (1024 * 1024)).toLocaleString()} MB`
       : undefined;
 

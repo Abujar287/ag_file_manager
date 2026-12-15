@@ -657,9 +657,7 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
               className="min-h-[48px] flex-1 flex flex-col items-center justify-center gap-1 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold"
             >
               <Trash2 size={18} />
-              <span>
-                Uninstall ({selectedPackages.length}){selectedBytes > 0 ? ` • ${formatBytes(selectedBytes, 1)}` : ''}
-              </span>
+              <span>Uninstall ({selectedPackages.length})</span>
             </button>
 
             {singleSelectedApp && (
