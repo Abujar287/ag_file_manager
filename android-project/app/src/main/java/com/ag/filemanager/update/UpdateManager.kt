@@ -151,12 +151,15 @@ class UpdateManager(
         val fileName = "AG_File_Manager_v${info.versionName}.apk"
         removeExistingApkInPublicDownloads(fileName)
 
+        val resolvedDownloadUrl = resolveReachableApkUrl(info.apkUrl) ?: info.apkUrl
         val downloadManager = activity.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        val request = DownloadManager.Request(Uri.parse(info.apkUrl))
+        val request = DownloadManager.Request(Uri.parse(resolvedDownloadUrl))
             .setTitle("AG File Manager v${info.versionName}")
             .setDescription("Downloading update package")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
             .setMimeType("application/vnd.android.package-archive")
+            .addRequestHeader("User-Agent", "AGFileManager/${BuildConfig.VERSION_NAME}")
+            .addRequestHeader("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
             // Saves directly into /storage/emulated/0/Download/<fileName>
             .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
             .setAllowedOverMetered(true)
@@ -429,6 +432,49 @@ class UpdateManager(
         return 0
     }
 
+    private fun resolveReachableApkUrl(urlStr: String): String? {
+        var currentUrl = urlStr.trim()
+        if (currentUrl.isBlank()) return null
+        for (hop in 0 until 6) {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 4000
+                    readTimeout = 4000
+                    requestMethod = "HEAD"
+                    setRequestProperty("User-Agent", "AGFileManager/${BuildConfig.VERSION_NAME}")
+                    setRequestProperty("Accept", "*/*")
+                }
+                var code = conn.responseCode
+                if (code == 405 || code == 403 || code == 501) {
+                    conn.disconnect()
+                    conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = false
+                        connectTimeout = 4000
+                        readTimeout = 4000
+                        requestMethod = "GET"
+                        setRequestProperty("User-Agent", "AGFileManager/${BuildConfig.VERSION_NAME}")
+                        setRequestProperty("Range", "bytes=0-0")
+                        setRequestProperty("Accept", "*/*")
+                    }
+                    code = conn.responseCode
+                }
+                if (code in 300..399) {
+                    val location = conn.getHeaderField("Location")?.trim() ?: return null
+                    currentUrl = URL(URL(currentUrl), location).toString()
+                    continue
+                }
+                return if (code in 200..299) currentUrl else null
+            } catch (_: Exception) {
+                return null
+            } finally {
+                conn?.disconnect()
+            }
+        }
+        return null
+    }
+
     private fun fetchUpdateManifest(): Result<UpdateInfo> {
         val candidates = listOf(
             manifestUrl,
@@ -438,7 +484,7 @@ class UpdateManager(
         val lock = Any()
         var lastError: Exception? = null
         var best: UpdateInfo? = null
-        val latch = CountDownLatch(candidates.size)
+        val latch = CountDownLatch(candidates.size + 1)
 
         for (urlStr in candidates) {
             Thread {
@@ -446,8 +492,8 @@ class UpdateManager(
                 try {
                     conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                         instanceFollowRedirects = true
-                        connectTimeout = 2800
-                        readTimeout = 2800
+                        connectTimeout = 4500
+                        readTimeout = 4500
                         requestMethod = "GET"
                         setRequestProperty("User-Agent", "AGFileManager/${BuildConfig.VERSION_NAME}")
                         setRequestProperty("Cache-Control", "no-cache")
@@ -455,10 +501,14 @@ class UpdateManager(
                     if (conn.responseCode in 200..299) {
                         val body = conn.inputStream.bufferedReader().use { it.readText() }
                         val json = JSONObject(body)
+                        val vCode = json.getInt("versionCode")
+                        val vName = json.getString("versionName")
+                        val rawApkUrl = json.getString("apkUrl")
+                        val verifiedUrl = resolveReachableApkUrl(rawApkUrl) ?: rawApkUrl
                         val info = UpdateInfo(
-                            versionCode = json.getInt("versionCode"),
-                            versionName = json.getString("versionName"),
-                            apkUrl = json.getString("apkUrl")
+                            versionCode = vCode,
+                            versionName = vName,
+                            apkUrl = verifiedUrl
                         )
                         synchronized(lock) {
                             val currentBest = best
@@ -483,8 +533,65 @@ class UpdateManager(
             }.start()
         }
 
+        Thread {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL("https://api.github.com/repos/Abujar287/ag_file_manager/releases?per_page=8").openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = 4500
+                    readTimeout = 4500
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "AGFileManager/${BuildConfig.VERSION_NAME}")
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                }
+                if (conn.responseCode in 200..299) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val arr = org.json.JSONArray(body)
+                    for (i in 0 until arr.length()) {
+                        val rel = arr.optJSONObject(i) ?: continue
+                        if (rel.optBoolean("draft", false)) continue
+                        val relVer = rel.optString("tag_name", "").trim().removePrefix("v").removePrefix("V")
+                        if (relVer.isBlank()) continue
+                        val assets = rel.optJSONArray("assets") ?: continue
+                        var assetUrl = ""
+                        for (j in 0 until assets.length()) {
+                            val asset = assets.optJSONObject(j) ?: continue
+                            val aName = asset.optString("name", "")
+                            if (aName.endsWith(".apk", ignoreCase = true)) {
+                                assetUrl = asset.optString("browser_download_url", "")
+                                if (assetUrl.isNotBlank()) break
+                            }
+                        }
+                        if (assetUrl.isBlank()) continue
+                        val verifiedUrl = resolveReachableApkUrl(assetUrl) ?: assetUrl
+                        val syntheticCode = maxOf(BuildConfig.VERSION_CODE + 1, 1)
+                        val info = UpdateInfo(
+                            versionCode = syntheticCode,
+                            versionName = relVer,
+                            apkUrl = verifiedUrl
+                        )
+                        synchronized(lock) {
+                            val currentBest = best
+                            val verCmp = if (currentBest == null) 1 else compareVer(info.versionName, currentBest.versionName)
+                            if (currentBest == null || verCmp > 0) {
+                                best = info
+                            }
+                        }
+                        break
+                    }
+                }
+            } catch (e: Exception) {
+                synchronized(lock) {
+                    if (lastError == null) lastError = e
+                }
+            } finally {
+                conn?.disconnect()
+                latch.countDown()
+            }
+        }.start()
+
         try {
-            latch.await(3400, TimeUnit.MILLISECONDS)
+            latch.await(6000, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
         }
 
@@ -499,6 +606,7 @@ class UpdateManager(
         DownloadManager.ERROR_CANNOT_RESUME,
         DownloadManager.ERROR_HTTP_DATA_ERROR -> "Network interrupted while downloading APK."
         DownloadManager.ERROR_FILE_ERROR -> "Cannot write APK to /storage/emulated/0/Download/."
+        404 -> "Update APK not found (HTTP 404). Make sure the release APK is published and repository is public."
         else -> "Download failed (code $reason). Please try again."
     }
 

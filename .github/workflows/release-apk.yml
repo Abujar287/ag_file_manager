@@ -19,7 +19,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-apk-${{ github.ref }}
+  group: release-apk-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
@@ -58,8 +58,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Sync base version from latest GitHub Release so we never need to push bot commits back to main
-          if LATEST_TAG=$(gh release view --json tagName -q .tagName 2>/dev/null); then
+          # Sync base version from latest non-draft GitHub Release so we never need to push bot commits back to main
+          if LATEST_TAG=$(gh release list --limit 10 --json tagName,isDraft -q '[.[] | select(.isDraft == false)][0].tagName // empty' 2>/dev/null) && [ -n "$LATEST_TAG" ]; then
             TMP_REL_DIR="$(mktemp -d)"
             if gh release download "$LATEST_TAG" --pattern "version.json" --dir "$TMP_REL_DIR" >/dev/null 2>&1 && [ -f "$TMP_REL_DIR/version.json" ]; then
               node -e '
@@ -160,16 +160,20 @@ jobs:
             if gh release view "$TAG_NAME" >/dev/null 2>&1; then
               echo "Release ${TAG_NAME} already exists; uploading assets..."
               if gh release upload "$TAG_NAME" "$APK_NAME" version.json --clobber; then
-                echo "Assets uploaded to existing release ${TAG_NAME}."
-                exit 0
+                if gh release view "$TAG_NAME" --json assets -q '.assets[].name' | grep -qx "$APK_NAME"; then
+                  echo "Assets verified on existing release ${TAG_NAME}."
+                  exit 0
+                fi
               fi
             else
               if gh release create "$TAG_NAME" "$APK_NAME" version.json \
                 --target "$TARGET_SHA" \
                 --title "$RELEASE_TITLE" \
                 --generate-notes; then
-                echo "Created release ${TAG_NAME} with generated release notes."
-                exit 0
+                if gh release view "$TAG_NAME" --json assets -q '.assets[].name' | grep -qx "$APK_NAME"; then
+                  echo "Created release ${TAG_NAME} and verified APK asset."
+                  exit 0
+                fi
               fi
 
               echo "gh release create with --generate-notes failed; retrying without auto-generated notes..."
@@ -177,8 +181,10 @@ jobs:
                 --target "$TARGET_SHA" \
                 --title "$RELEASE_TITLE" \
                 --notes "Signed Android APK release ${TAG_NAME} (build ${VERSION_CODE})."; then
-                echo "Created release ${TAG_NAME} with fallback release notes."
-                exit 0
+                if gh release view "$TAG_NAME" --json assets -q '.assets[].name' | grep -qx "$APK_NAME"; then
+                  echo "Created release ${TAG_NAME} with fallback release notes and verified APK asset."
+                  exit 0
+                fi
               fi
             fi
 

@@ -1,19 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { UpdateScenario } from '../types/fileManager';
 import {
-  fetchNativeUpdateManifest,
+  fetchNativeUpdateManifestDetailed,
   getNativeBridge,
   getRunningAppVersion,
   isRunningInAndroidApp,
   NativeDownloadProgress,
+  openExternalDownloadUrl,
+  startNativeDirectUpdateDownload,
   triggerSystemDownload,
 } from '../services/deviceStorageService';
 import {
-  GITHUB_LATEST_RELEASE_API,
   GITHUB_LATEST_RELEASE_VERSION_URL,
   GITHUB_RELEASE_DOWNLOAD_BASE,
   GITHUB_REPO,
-  REMOTE_DOWNLOADS_BASE_URL,
   REMOTE_VERSION_JSON_URL,
 } from '../versionInfo';
 import { AppLogo } from './AppLogo';
@@ -64,7 +64,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const [installProgress, setInstallProgress] = useState(0);
   const [remoteManifest, setRemoteManifest] = useState<RemoteVersionManifest | null>(null);
   const [downloadedApkPath, setDownloadedApkPath] = useState<string>('');
+  const [manifestErrorCode, setManifestErrorCode] = useState<string>('');
+  const [retryAttempt, setRetryAttempt] = useState(0);
   const timerRef = useRef<number | null>(null);
+  const directDownloadCleanupRef = useRef<(() => void) | null>(null);
 
   const runningVersion = getRunningAppVersion();
   const effectiveCurrentCode = currentVersionCode ?? runningVersion.versionCode;
@@ -74,6 +77,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
+    }
+    if (directDownloadCleanupRef.current) {
+      directDownloadCleanupRef.current();
+      directDownloadCleanupRef.current = null;
     }
   };
 
@@ -86,6 +93,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     setDownloadedMb(0);
     setTotalMb(3.2);
     setErrorMessage('');
+    setManifestErrorCode('');
+    setRemoteManifest(null);
     setInstallProgress(0);
     setDownloadedApkPath('');
     setPhase('checking');
@@ -108,7 +117,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     const fetchJsonWithTimeout = async <T,>(
       url: string,
       headers?: Record<string, string>,
-      timeoutMs = 3000
+      timeoutMs = 3500
     ): Promise<T | null> => {
       const reqController = new AbortController();
       const onParentAbort = () => reqController.abort();
@@ -130,7 +139,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       }
     };
 
-    const fetchManifest = async (): Promise<RemoteVersionManifest | null> => {
+    const fetchManifest = async (): Promise<{
+      manifest: RemoteVersionManifest | null;
+      errorCode?: string;
+    }> => {
       const cacheBust = `?t=${Date.now()}`;
       const githubRawMirror = `https://github.com/${GITHUB_REPO}/raw/main/version.json`;
       const urls =
@@ -143,6 +155,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           : ['./version.json' + cacheBust, REMOTE_VERSION_JSON_URL + cacheBust];
 
       let best: RemoteVersionManifest | null = null;
+      let detectedErrorCode: string | undefined;
+
       const considerCandidate = (candidate: RemoteVersionManifest) => {
         if (!best) {
           best = candidate;
@@ -158,21 +172,22 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
       if (isRunningInAndroidApp()) {
         promises.push(
-          fetchNativeUpdateManifest(2500).then((nativeManifest) => {
-            if (!nativeManifest) return;
+          fetchNativeUpdateManifestDetailed(6500).then((res) => {
+            if (res.errorCode) detectedErrorCode = res.errorCode;
+            if (!res.manifest) return;
             considerCandidate({
-              versionCode: nativeManifest.versionCode,
-              versionName: nativeManifest.versionName,
+              versionCode: res.manifest.versionCode,
+              versionName: res.manifest.versionName,
               apkUrl:
-                nativeManifest.apkUrl ||
-                `${GITHUB_RELEASE_DOWNLOAD_BASE}/v${nativeManifest.versionName}/AG_File_Manager_v${nativeManifest.versionName}.apk`,
+                res.manifest.apkUrl ||
+                `${GITHUB_RELEASE_DOWNLOAD_BASE}/v${res.manifest.versionName}/AG_File_Manager_v${res.manifest.versionName}.apk`,
             });
           })
         );
       } else {
         for (const url of urls) {
           promises.push(
-            fetchJsonWithTimeout<Partial<RemoteVersionManifest>>(url, undefined, 2000).then(
+            fetchJsonWithTimeout<Partial<RemoteVersionManifest>>(url, undefined, 2500).then(
               (data) => {
                 if (data && typeof data.versionCode === 'number' && typeof data.versionName === 'string') {
                   considerCandidate({
@@ -189,32 +204,39 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         }
 
         promises.push(
-          fetchJsonWithTimeout<{
-            tag_name?: string;
-            assets?: Array<{ name?: string; browser_download_url?: string }>;
-          }>(
-            GITHUB_LATEST_RELEASE_API,
+          fetchJsonWithTimeout<
+            Array<{
+              draft?: boolean;
+              tag_name?: string;
+              assets?: Array<{ name?: string; browser_download_url?: string }>;
+            }>
+          >(
+            `https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=8`,
             { Accept: 'application/vnd.github+json' },
-            2200
-          ).then((rel) => {
-            if (!rel) return;
-            const relVersion = (rel.tag_name || '').replace(/^v/i, '').trim();
-            const apkAsset = rel.assets?.find((a) => a.name && /\.apk$/i.test(a.name));
-            if (relVersion && compareVersionNames(relVersion, effectiveCurrentName) > 0) {
-              const syntheticCode =
-                best && compareVersionNames(relVersion, best.versionName) <= 0
-                  ? best.versionCode
-                  : Math.max(
-                      effectiveCurrentCode + 1,
-                      best ? best.versionCode + 1 : effectiveCurrentCode + 1
-                    );
-              considerCandidate({
-                versionCode: syntheticCode,
-                versionName: relVersion,
-                apkUrl:
-                  apkAsset?.browser_download_url ||
-                  `${GITHUB_RELEASE_DOWNLOAD_BASE}/v${relVersion}/AG_File_Manager_v${relVersion}.apk`,
-              });
+            2800
+          ).then((releases) => {
+            if (!Array.isArray(releases)) return;
+            for (const rel of releases) {
+              if (rel.draft) continue;
+              const relVersion = (rel.tag_name || '').replace(/^v/i, '').trim();
+              const apkAsset = rel.assets?.find(
+                (a) => a.name && /\.apk$/i.test(a.name) && a.browser_download_url
+              );
+              if (relVersion && apkAsset?.browser_download_url) {
+                const syntheticCode =
+                  best && compareVersionNames(relVersion, best.versionName) <= 0
+                    ? best.versionCode
+                    : Math.max(
+                        effectiveCurrentCode + 1,
+                        best ? best.versionCode + 1 : effectiveCurrentCode + 1
+                      );
+                considerCandidate({
+                  versionCode: syntheticCode,
+                  versionName: relVersion,
+                  apkUrl: apkAsset.browser_download_url,
+                });
+                break;
+              }
             }
           })
         );
@@ -222,31 +244,37 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
       await Promise.race([
         Promise.allSettled(promises),
-        new Promise((resolve) => window.setTimeout(resolve, 2400)),
+        new Promise((resolve) =>
+          window.setTimeout(resolve, isRunningInAndroidApp() ? 6600 : 3200)
+        ),
       ]);
 
-      if (best) return best;
+      if (best) return { manifest: best };
 
-      try {
-        const fallback = await fetchJsonWithTimeout<Partial<RemoteVersionManifest>>(
-          REMOTE_VERSION_JSON_URL + cacheBust,
-          undefined,
-          1500
-        );
-        if (fallback && typeof fallback.versionName === 'string') {
-          return {
-            versionCode: fallback.versionCode || effectiveCurrentCode + 1,
-            versionName: fallback.versionName,
-            apkUrl:
-              fallback.apkUrl ||
-              `${GITHUB_RELEASE_DOWNLOAD_BASE}/v${fallback.versionName}/AG_File_Manager_v${fallback.versionName}.apk`,
-          };
+      if (!isRunningInAndroidApp()) {
+        try {
+          const fallback = await fetchJsonWithTimeout<Partial<RemoteVersionManifest>>(
+            REMOTE_VERSION_JSON_URL + cacheBust,
+            undefined,
+            1800
+          );
+          if (fallback && typeof fallback.versionName === 'string') {
+            return {
+              manifest: {
+                versionCode: fallback.versionCode || effectiveCurrentCode + 1,
+                versionName: fallback.versionName,
+                apkUrl:
+                  fallback.apkUrl ||
+                  `${GITHUB_RELEASE_DOWNLOAD_BASE}/v${fallback.versionName}/AG_File_Manager_v${fallback.versionName}.apk`,
+              },
+            };
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
       }
 
-      return null;
+      return { manifest: null, errorCode: detectedErrorCode };
     };
 
     const runCheck = async () => {
@@ -256,12 +284,19 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         return;
       }
 
-      const data = await fetchManifest();
+      const { manifest: data, errorCode } = await fetchManifest();
       if (!mounted) return;
 
       if (!data) {
         if (isRunningInAndroidApp()) {
-          setErrorMessage('Unable to check for updates. Please check your internet connection.');
+          if (errorCode === 'repo_private_or_not_found') {
+            setManifestErrorCode('repo_private_or_not_found');
+            setErrorMessage(
+              'Update server returned HTTP 404. No published release APK was found, or the GitHub repository is set to Private.'
+            );
+          } else {
+            setErrorMessage('Unable to check for updates. Please check your internet connection.');
+          }
           setPhase('error');
           return;
         }
@@ -294,7 +329,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       checkController.abort();
       clearTimers();
     };
-  }, [open, scenario, effectiveCurrentCode, effectiveCurrentName, newVersion]);
+  }, [open, scenario, effectiveCurrentCode, effectiveCurrentName, newVersion, retryAttempt]);
 
   if (!open) return null;
 
@@ -305,16 +340,14 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const getDownloadCandidates = (): string[] => {
     const manifestUrl = remoteManifest?.apkUrl;
     const githubReleaseUrl = `${GITHUB_RELEASE_DOWNLOAD_BASE}/v${targetVersionName}/${targetFilename}`;
-    const githubRawUrl = `${REMOTE_DOWNLOADS_BASE_URL}/${targetFilename}`;
-    const githubWebRawUrl = `https://github.com/${GITHUB_REPO}/raw/main/public/downloads/${targetFilename}`;
+    const githubLatestAssetUrl = `https://github.com/${GITHUB_REPO}/releases/latest/download/${targetFilename}`;
     const localWebUrl = `./downloads/${targetFilename}`;
 
     if (isRunningInAndroidApp() || window.location.protocol === 'file:') {
       const list = [
         manifestUrl && /^https?:\/\//i.test(manifestUrl) ? manifestUrl : githubReleaseUrl,
         githubReleaseUrl,
-        githubRawUrl,
-        githubWebRawUrl,
+        githubLatestAssetUrl,
       ];
       return Array.from(new Set(list));
     }
@@ -323,8 +356,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       localWebUrl,
       manifestUrl || githubReleaseUrl,
       githubReleaseUrl,
-      githubRawUrl,
-      githubWebRawUrl,
+      githubLatestAssetUrl,
     ];
     return Array.from(new Set(list));
   };
@@ -397,11 +429,42 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     const candidates = getDownloadCandidates();
     const primaryUrl = candidates[0];
 
+    const directCleanup = startNativeDirectUpdateDownload(candidates, targetFilename, (prog) => {
+      if (prog.totalBytes > 0) {
+        setTotalMb(Math.max(0.1, prog.totalBytes / (1024 * 1024)));
+      }
+      if (prog.downloadedBytes >= 0) {
+        setDownloadedMb(prog.downloadedBytes / (1024 * 1024));
+      }
+      if (prog.status === 'successful') {
+        clearTimers();
+        const resolvedPath =
+          prog.localPath || `/storage/emulated/0/Download/${targetFilename}`;
+        setDownloadedApkPath(resolvedPath);
+        onSaveApkToPublicDownloads(targetFilename, prog.totalBytes || 4_100_000);
+        proceedAfterDownload(resolvedPath);
+      } else if (prog.status === 'failed') {
+        clearTimers();
+        if (prog.httpStatus === 404) {
+          setManifestErrorCode('repo_private_or_not_found');
+        }
+        setErrorMessage(prog.reason || 'Download interrupted. Please try again.');
+        setPhase('error');
+      }
+    });
+    if (directCleanup) {
+      directDownloadCleanupRef.current = directCleanup;
+      return;
+    }
+
     if (bridge && typeof bridge.downloadWithDownloadManager === 'function') {
+      let firstFailureReason = '';
       const startCandidate = (idx: number) => {
         if (idx >= candidates.length) {
           clearTimers();
-          setErrorMessage('Download failed. Please check your connection and retry.');
+          setErrorMessage(
+            firstFailureReason || 'Download failed. Please check your connection and retry.'
+          );
           setPhase('error');
           return;
         }
@@ -435,11 +498,18 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                 proceedAfterDownload(resolvedPath);
               } else if (prog.status === 'failed') {
                 clearTimers();
+                if (!firstFailureReason && prog.reason) {
+                  firstFailureReason = prog.reason;
+                }
                 if (idx + 1 < candidates.length) {
                   setDownloadedMb(0);
                   startCandidate(idx + 1);
                 } else {
-                  setErrorMessage(prog.reason || 'Download interrupted. Please try again.');
+                  const errMsg = prog.reason || firstFailureReason || 'Download interrupted. Please try again.';
+                  if (/404/i.test(errMsg)) {
+                    setManifestErrorCode('repo_private_or_not_found');
+                  }
+                  setErrorMessage(errMsg);
                   setPhase('error');
                 }
               }
@@ -810,9 +880,29 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               >
                 Cancel
               </button>
+              {(manifestErrorCode === 'repo_private_or_not_found' || /404|private/i.test(errorMessage)) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openExternalDownloadUrl(
+                      `https://github.com/${GITHUB_REPO}/releases/latest`,
+                      targetFilename
+                    )
+                  }
+                  className="min-h-[40px] px-4 py-2 rounded-xl text-sm font-medium bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
+                >
+                  Open Release Page
+                </button>
+              )}
               <button
                 type="button"
-                onClick={startDownload}
+                onClick={() => {
+                  if (remoteManifest) {
+                    startDownload();
+                  } else {
+                    setRetryAttempt((n) => n + 1);
+                  }
+                }}
                 className="min-h-[40px] px-4 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white"
               >
                 Retry

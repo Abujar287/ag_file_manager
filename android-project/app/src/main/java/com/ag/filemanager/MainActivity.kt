@@ -1637,6 +1637,8 @@ class MainActivity : Activity() {
                     setTitle(title)
                     setDescription("Downloading $fileName")
                     setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    addRequestHeader("User-Agent", "AGFileManager/${BuildConfig.VERSION_NAME}")
+                    addRequestHeader("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
                     if (fileName.lowercase().endsWith(".apk")) {
                         setMimeType("application/vnd.android.package-archive")
                     }
@@ -1726,7 +1728,12 @@ class MainActivity : Activity() {
                         }
 
                         var resolvedPath = ""
-                        var errorReason = if (statusStr == "failed") "Download failed (code $reason)" else ""
+                        var errorReason = if (statusStr == "failed") {
+                            when (reason) {
+                                404 -> "Download failed (code 404). Update APK not found or repository is private."
+                                else -> "Download failed (code $reason)"
+                            }
+                        } else ""
 
                         if (statusStr == "successful") {
                             val expectedName = downloadFileNames[downloadId]
@@ -1831,11 +1838,14 @@ class MainActivity : Activity() {
         fun checkApkInstallCompatibility(localPath: String): String {
             return try {
                 val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val appDownloads = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                 val requestedFile = if (localPath.isNotBlank()) File(localPath) else null
                 val apkFile = listOfNotNull(
                     requestedFile,
                     requestedFile?.name?.let { File(publicDownloads, it) },
-                    lastDownloadedFileName.takeIf { it.isNotBlank() }?.let { File(publicDownloads, it) }
+                    requestedFile?.name?.let { name -> appDownloads?.let { File(it, name) } },
+                    lastDownloadedFileName.takeIf { it.isNotBlank() }?.let { File(publicDownloads, it) },
+                    lastDownloadedFileName.takeIf { it.isNotBlank() }?.let { name -> appDownloads?.let { File(it, name) } }
                 ).firstOrNull { it.exists() && it.isFile && it.length() > 0L }
                     ?: return JSONObject().apply {
                         put("compatible", false)
@@ -1926,6 +1936,245 @@ class MainActivity : Activity() {
             }
         }
 
+        private fun resolveApkDownloadUrlWithStatus(urlStr: String): Pair<Int, String?> {
+            var currentUrl = urlStr.trim()
+            if (currentUrl.isBlank()) return -1 to null
+            for (hop in 0 until 6) {
+                var conn: HttpURLConnection? = null
+                try {
+                    conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = false
+                        connectTimeout = 4500
+                        readTimeout = 4500
+                        requestMethod = "HEAD"
+                        setRequestProperty("User-Agent", "AGFileManager/${BuildConfig.VERSION_NAME}")
+                        setRequestProperty("Accept", "*/*")
+                    }
+                    var code = conn.responseCode
+                    if (code == 405 || code == 403 || code == 501) {
+                        conn.disconnect()
+                        conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                            instanceFollowRedirects = false
+                            connectTimeout = 4500
+                            readTimeout = 4500
+                            requestMethod = "GET"
+                            setRequestProperty("User-Agent", "AGFileManager/${BuildConfig.VERSION_NAME}")
+                            setRequestProperty("Range", "bytes=0-0")
+                            setRequestProperty("Accept", "*/*")
+                        }
+                        code = conn.responseCode
+                    }
+                    if (code in 300..399) {
+                        val location = conn.getHeaderField("Location")?.trim() ?: return code to null
+                        currentUrl = URL(URL(currentUrl), location).toString()
+                        continue
+                    }
+                    if (code in 200..299) {
+                        val contentType = (conn.getHeaderField("Content-Type") ?: "").lowercase()
+                        if (contentType.contains("text/html")) {
+                            return 404 to null
+                        }
+                        val len = conn.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
+                        if (len in 1L..99_999L && !conn.getHeaderField("Content-Range").orEmpty().startsWith("bytes")) {
+                            return 404 to null
+                        }
+                        return code to currentUrl
+                    }
+                    return code to null
+                } catch (_: Exception) {
+                    return -1 to null
+                } finally {
+                    conn?.disconnect()
+                }
+            }
+            return -1 to null
+        }
+
+        @JavascriptInterface
+        fun downloadUpdateApkAsync(requestId: String, urlsJson: String, fileName: String) {
+            ioExecutor.execute {
+                fun emitProgress(
+                    status: String,
+                    downloadedBytes: Long,
+                    totalBytes: Long,
+                    localPath: String = "",
+                    reason: String = "",
+                    httpStatus: Int = 0
+                ) {
+                    val payload = JSONObject().apply {
+                        put("requestId", requestId)
+                        put("status", status)
+                        put("downloadedBytes", downloadedBytes)
+                        put("totalBytes", totalBytes)
+                        put("localPath", localPath)
+                        if (reason.isNotBlank()) put("reason", reason)
+                        if (httpStatus > 0) put("httpStatus", httpStatus)
+                    }
+                    dispatchWebEvent("android_update_download_progress", payload)
+                }
+
+                val urls = mutableListOf<String>()
+                try {
+                    val arr = JSONArray(urlsJson)
+                    for (i in 0 until arr.length()) {
+                        val u = arr.optString(i, "").trim()
+                        if (u.startsWith("http://") || u.startsWith("https://")) {
+                            urls.add(u)
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+
+                if (urls.isEmpty()) {
+                    emitProgress("failed", 0L, 0L, reason = "No valid download URL available.")
+                    return@execute
+                }
+
+                var saw404 = false
+                var sawAuthBlock = false
+                var lastHttpStatus = 0
+                var lastFailureReason = "Download failed. Please check your connection and try again."
+
+                for (rawUrl in urls) {
+                    val (headStatus, resolvedUrl) = resolveApkDownloadUrlWithStatus(rawUrl)
+                    if (headStatus > 0) lastHttpStatus = headStatus
+                    if (headStatus == 404) {
+                        saw404 = true
+                        continue
+                    }
+                    if (headStatus == 401 || headStatus == 403) {
+                        sawAuthBlock = true
+                        continue
+                    }
+                    val targetUrl = resolvedUrl ?: continue
+
+                    var conn: HttpURLConnection? = null
+                    var destFile: File? = null
+                    try {
+                        var activeUrl = targetUrl
+                        var responseCode = -1
+                        for (hop in 0 until 6) {
+                            conn?.disconnect()
+                            conn = (URL(activeUrl).openConnection() as HttpURLConnection).apply {
+                                instanceFollowRedirects = false
+                                connectTimeout = 10000
+                                readTimeout = 20000
+                                requestMethod = "GET"
+                                setRequestProperty("User-Agent", "AGFileManager/${BuildConfig.VERSION_NAME}")
+                                setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+                            }
+                            responseCode = conn.responseCode
+                            if (responseCode in 300..399) {
+                                val loc = conn.getHeaderField("Location")?.trim() ?: break
+                                activeUrl = URL(URL(activeUrl), loc).toString()
+                                continue
+                            }
+                            break
+                        }
+
+                        if (responseCode !in 200..299 || conn == null) {
+                            if (responseCode > 0) lastHttpStatus = responseCode
+                            if (responseCode == 404) saw404 = true
+                            if (responseCode == 401 || responseCode == 403) sawAuthBlock = true
+                            continue
+                        }
+
+                        val totalBytes = conn.getHeaderField("Content-Length")?.toLongOrNull() ?: -1L
+                        removeExistingDownload(fileName)
+
+                        val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                        val candidateDirs = listOfNotNull(
+                            publicDownloads,
+                            getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                        )
+                        var outputStream: FileOutputStream? = null
+                        for (dir in candidateDirs) {
+                            try {
+                                if (!dir.exists()) dir.mkdirs()
+                                val f = File(dir, fileName)
+                                if (f.exists()) f.delete()
+                                outputStream = FileOutputStream(f)
+                                destFile = f
+                                break
+                            } catch (_: Exception) {
+                            }
+                        }
+
+                        if (outputStream == null || destFile == null) {
+                            lastFailureReason = "Cannot write update APK to Download folder."
+                            continue
+                        }
+
+                        var downloaded = 0L
+                        var lastEmitAt = 0L
+                        conn.inputStream.use { input ->
+                            outputStream.use { out ->
+                                val buf = ByteArray(16 * 1024)
+                                while (true) {
+                                    val read = input.read(buf)
+                                    if (read == -1) break
+                                    out.write(buf, 0, read)
+                                    downloaded += read
+                                    val now = android.os.SystemClock.elapsedRealtime()
+                                    if (now - lastEmitAt >= 200L) {
+                                        lastEmitAt = now
+                                        emitProgress("running", downloaded, totalBytes)
+                                    }
+                                }
+                                out.flush()
+                            }
+                        }
+
+                        if (!isValidApkFile(destFile, requireSelfPackage = true)) {
+                            destFile.delete()
+                            lastFailureReason = "Downloaded file is missing or not a valid APK package."
+                            continue
+                        }
+
+                        lastDownloadedFileName = fileName
+                        try {
+                            MediaScannerConnection.scanFile(
+                                this@MainActivity,
+                                arrayOf(destFile.absolutePath),
+                                arrayOf("application/vnd.android.package-archive"),
+                                null
+                            )
+                        } catch (_: Exception) {
+                        }
+
+                        emitProgress(
+                            status = "successful",
+                            downloadedBytes = destFile.length(),
+                            totalBytes = if (totalBytes > 0L) totalBytes else destFile.length(),
+                            localPath = destFile.canonicalPath
+                        )
+                        return@execute
+                    } catch (e: Exception) {
+                        try {
+                            destFile?.delete()
+                        } catch (_: Exception) {
+                        }
+                        lastFailureReason = "Download interrupted: ${e.localizedMessage ?: "network error"}"
+                    } finally {
+                        conn?.disconnect()
+                    }
+                }
+
+                val finalReason = when {
+                    saw404 -> "Download failed (code 404). Update APK was not found on GitHub Releases or the repository is set to Private."
+                    sawAuthBlock -> "Download blocked (HTTP $lastHttpStatus). Make sure the repository and release assets are public."
+                    else -> lastFailureReason
+                }
+                emitProgress(
+                    status = "failed",
+                    downloadedBytes = 0L,
+                    totalBytes = 0L,
+                    reason = finalReason,
+                    httpStatus = if (saw404) 404 else lastHttpStatus
+                )
+            }
+        }
+
         @JavascriptInterface
         fun fetchLatestUpdateManifestAsync(requestId: String) {
             ioExecutor.execute {
@@ -1933,6 +2182,8 @@ class MainActivity : Activity() {
                 var bestCode = -1
                 var bestName = ""
                 var bestUrl = ""
+                var sawNotFoundOrPrivate = false
+                var lastHttpStatus = 0
 
                 fun compareVer(a: String, b: String): Int {
                     if (b.isBlank()) return if (a.isNotBlank()) 1 else 0
@@ -1947,37 +2198,47 @@ class MainActivity : Activity() {
                 }
 
                 fun considerCandidate(code: Int, name: String, url: String) {
-                    if (name.isBlank() || code <= 0) return
+                    if (name.isBlank() || code <= 0 || url.isBlank()) return
+                    val (urlCode, verifiedUrl) = resolveApkDownloadUrlWithStatus(url)
+                    if (urlCode == 404 || urlCode == 401 || urlCode == 403) {
+                        synchronized(lock) {
+                            sawNotFoundOrPrivate = true
+                            lastHttpStatus = urlCode
+                        }
+                        return
+                    }
+                    if (verifiedUrl == null) return
                     synchronized(lock) {
                         val verCmp = compareVer(name, bestName)
                         val better = bestCode < 0 || verCmp > 0 || (verCmp == 0 && code > bestCode)
                         if (better) {
                             bestCode = code
                             bestName = name
-                            bestUrl = url
+                            bestUrl = verifiedUrl
                         }
                     }
                 }
 
-                fun fetchText(urlStr: String, acceptHeader: String? = null): String? {
+                fun fetchTextWithStatus(urlStr: String, acceptHeader: String? = null): Pair<Int, String?> {
                     var conn: HttpURLConnection? = null
                     return try {
                         conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                             instanceFollowRedirects = true
-                            connectTimeout = 2800
-                            readTimeout = 2800
+                            connectTimeout = 4500
+                            readTimeout = 4500
                             requestMethod = "GET"
                             setRequestProperty("User-Agent", "AGFileManager/${BuildConfig.VERSION_NAME}")
                             setRequestProperty("Cache-Control", "no-cache")
                             if (acceptHeader != null) setRequestProperty("Accept", acceptHeader)
                         }
-                        if (conn.responseCode in 200..299) {
-                            conn.inputStream.bufferedReader().use { it.readText() }
+                        val code = conn.responseCode
+                        if (code in 200..299) {
+                            code to conn.inputStream.bufferedReader().use { it.readText() }
                         } else {
-                            null
+                            code to null
                         }
                     } catch (_: Exception) {
-                        null
+                        -1 to null
                     } finally {
                         conn?.disconnect()
                     }
@@ -1994,7 +2255,13 @@ class MainActivity : Activity() {
                 for (u in manifestCandidates) {
                     Thread {
                         try {
-                            val body = fetchText(u)
+                            val (statusCode, body) = fetchTextWithStatus(u)
+                            if (statusCode == 404 || statusCode == 401 || statusCode == 403) {
+                                synchronized(lock) {
+                                    sawNotFoundOrPrivate = true
+                                    lastHttpStatus = statusCode
+                                }
+                            }
                             if (body != null) {
                                 val json = JSONObject(body)
                                 val vCode = json.optInt("versionCode", -1)
@@ -2013,35 +2280,39 @@ class MainActivity : Activity() {
 
                 Thread {
                     try {
-                        val apiBody = fetchText(
-                            "https://api.github.com/repos/Abujar287/ag_file_manager/releases/latest",
+                        val (apiCode, apiBody) = fetchTextWithStatus(
+                            "https://api.github.com/repos/Abujar287/ag_file_manager/releases?per_page=8",
                             "application/vnd.github+json"
                         )
+                        if (apiCode == 404 || apiCode == 401 || apiCode == 403) {
+                            synchronized(lock) {
+                                sawNotFoundOrPrivate = true
+                                lastHttpStatus = apiCode
+                            }
+                        }
                         if (apiBody != null) {
-                            val rel = JSONObject(apiBody)
-                            val relVer = rel.optString("tag_name", "").trim().removePrefix("v").removePrefix("V")
-                            if (relVer.isNotBlank()) {
-                                val isNewerThanCurrentBest = synchronized(lock) {
-                                    bestName.isBlank() || compareVer(relVer, bestName) > 0
-                                }
-                                if (isNewerThanCurrentBest) {
-                                    var apkUrl = "https://github.com/Abujar287/ag_file_manager/releases/download/v$relVer/AG_File_Manager_v$relVer.apk"
-                                    val assets = rel.optJSONArray("assets")
-                                    if (assets != null) {
-                                        for (i in 0 until assets.length()) {
-                                            val asset = assets.optJSONObject(i) ?: continue
-                                            val aName = asset.optString("name", "")
-                                            if (aName.endsWith(".apk", ignoreCase = true)) {
-                                                apkUrl = asset.optString("browser_download_url", apkUrl)
-                                                break
-                                            }
-                                        }
+                            val releases = JSONArray(apiBody)
+                            for (r in 0 until releases.length()) {
+                                val rel = releases.optJSONObject(r) ?: continue
+                                if (rel.optBoolean("draft", false)) continue
+                                val relVer = rel.optString("tag_name", "").trim().removePrefix("v").removePrefix("V")
+                                if (relVer.isBlank()) continue
+                                val assets = rel.optJSONArray("assets") ?: continue
+                                var apkAssetUrl = ""
+                                for (i in 0 until assets.length()) {
+                                    val asset = assets.optJSONObject(i) ?: continue
+                                    val aName = asset.optString("name", "")
+                                    if (aName.endsWith(".apk", ignoreCase = true)) {
+                                        apkAssetUrl = asset.optString("browser_download_url", "").trim()
+                                        if (apkAssetUrl.isNotBlank()) break
                                     }
-                                    val syntheticCode = synchronized(lock) {
-                                        maxOf(BuildConfig.VERSION_CODE + 1, if (bestCode > 0) bestCode + 1 else 1)
-                                    }
-                                    considerCandidate(syntheticCode, relVer, apkUrl)
                                 }
+                                if (apkAssetUrl.isBlank()) continue
+                                val syntheticCode = synchronized(lock) {
+                                    maxOf(BuildConfig.VERSION_CODE + 1, if (bestCode > 0) bestCode + 1 else 1)
+                                }
+                                considerCandidate(syntheticCode, relVer, apkAssetUrl)
+                                break
                             }
                         }
                     } catch (_: Exception) {
@@ -2051,7 +2322,7 @@ class MainActivity : Activity() {
                 }.start()
 
                 try {
-                    latch.await(3400, TimeUnit.MILLISECONDS)
+                    latch.await(6000, TimeUnit.MILLISECONDS)
                 } catch (_: InterruptedException) {
                 }
 
@@ -2064,6 +2335,9 @@ class MainActivity : Activity() {
                                 put("versionName", bestName)
                                 put("apkUrl", bestUrl)
                             })
+                        } else if (sawNotFoundOrPrivate) {
+                            put("errorCode", "repo_private_or_not_found")
+                            put("httpStatus", lastHttpStatus)
                         }
                     }
                 }
@@ -2080,11 +2354,14 @@ class MainActivity : Activity() {
         fun installApk(localPath: String): Boolean {
             return try {
                 val publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val appDownloads = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                 val requestedFile = if (localPath.isNotBlank()) File(localPath) else null
                 val apkFile = listOfNotNull(
                     requestedFile,
                     requestedFile?.name?.let { File(publicDownloads, it) },
-                    lastDownloadedFileName.takeIf { it.isNotBlank() }?.let { File(publicDownloads, it) }
+                    requestedFile?.name?.let { name -> appDownloads?.let { File(it, name) } },
+                    lastDownloadedFileName.takeIf { it.isNotBlank() }?.let { File(publicDownloads, it) },
+                    lastDownloadedFileName.takeIf { it.isNotBlank() }?.let { name -> appDownloads?.let { File(it, name) } }
                 ).firstOrNull { it.exists() && it.isFile && it.length() > 0L }
 
                 if (apkFile != null && !isValidApkFile(apkFile, requireSelfPackage = false)) {

@@ -79,6 +79,7 @@ export interface AndroidBridgeInterface {
   uninstallApps?: (packagesJson: string) => boolean;
   getMediaThumbnailAsync?: (requestId: string, path: string) => void;
   fetchLatestUpdateManifestAsync?: (requestId: string) => void;
+  downloadUpdateApkAsync?: (requestId: string, urlsJson: string, fileName: string) => void;
 }
 
 declare global {
@@ -486,15 +487,27 @@ export interface NativeUpdateManifest {
   apkUrl: string;
 }
 
-export function fetchNativeUpdateManifest(timeoutMs = 3500): Promise<NativeUpdateManifest | null> {
+export interface NativeUpdateManifestResult {
+  manifest: NativeUpdateManifest | null;
+  errorCode?: string;
+  httpStatus?: number;
+}
+
+export function fetchNativeUpdateManifestDetailed(
+  timeoutMs = 6500
+): Promise<NativeUpdateManifestResult> {
   const bridge = getNativeBridge();
-  if (!bridge || typeof bridge.fetchLatestUpdateManifestAsync !== 'function' || typeof window === 'undefined') {
-    return Promise.resolve(null);
+  if (
+    !bridge ||
+    typeof bridge.fetchLatestUpdateManifestAsync !== 'function' ||
+    typeof window === 'undefined'
+  ) {
+    return Promise.resolve({ manifest: null });
   }
   const reqId = `upd_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (val: NativeUpdateManifest | null) => {
+    const finish = (val: NativeUpdateManifestResult) => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timer);
@@ -505,27 +518,102 @@ export function fetchNativeUpdateManifest(timeoutMs = 3500): Promise<NativeUpdat
       const detail = (ev as CustomEvent).detail as {
         requestId?: string;
         manifest?: Partial<NativeUpdateManifest>;
+        errorCode?: string;
+        httpStatus?: number;
       };
       if (!detail || detail.requestId !== reqId) return;
       const m = detail.manifest;
-      if (m && typeof m.versionCode === 'number' && typeof m.versionName === 'string' && m.versionName) {
+      if (
+        m &&
+        typeof m.versionCode === 'number' &&
+        typeof m.versionName === 'string' &&
+        m.versionName
+      ) {
         finish({
-          versionCode: m.versionCode,
-          versionName: m.versionName,
-          apkUrl: m.apkUrl || '',
+          manifest: {
+            versionCode: m.versionCode,
+            versionName: m.versionName,
+            apkUrl: m.apkUrl || '',
+          },
         });
       } else {
-        finish(null);
+        finish({
+          manifest: null,
+          errorCode: detail.errorCode,
+          httpStatus: detail.httpStatus,
+        });
       }
     };
-    const timer = window.setTimeout(() => finish(null), timeoutMs);
+    const timer = window.setTimeout(() => finish({ manifest: null }), timeoutMs);
     window.addEventListener('android_update_manifest_result', onResult);
     try {
       bridge.fetchLatestUpdateManifestAsync!(reqId);
     } catch {
-      finish(null);
+      finish({ manifest: null });
     }
   });
+}
+
+export function fetchNativeUpdateManifest(timeoutMs = 6500): Promise<NativeUpdateManifest | null> {
+  return fetchNativeUpdateManifestDetailed(timeoutMs).then((res) => res.manifest);
+}
+
+export function startNativeDirectUpdateDownload(
+  urls: string[],
+  fileName: string,
+  onProgress: (prog: NativeDownloadProgress & { httpStatus?: number }) => void
+): (() => void) | null {
+  const bridge = getNativeBridge();
+  if (
+    !bridge ||
+    typeof bridge.downloadUpdateApkAsync !== 'function' ||
+    typeof window === 'undefined'
+  ) {
+    return null;
+  }
+  const reqId = `upd_dl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  let cleanedUp = false;
+
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    window.removeEventListener('android_update_download_progress', onEvent);
+  };
+
+  const onEvent = (ev: Event) => {
+    if (cleanedUp) return;
+    const detail = (ev as CustomEvent).detail as {
+      requestId?: string;
+      status?: NativeDownloadProgress['status'];
+      downloadedBytes?: number;
+      totalBytes?: number;
+      localPath?: string;
+      reason?: string;
+      httpStatus?: number;
+    };
+    if (!detail || detail.requestId !== reqId) return;
+    const status = detail.status || 'running';
+    onProgress({
+      status,
+      downloadedBytes: Number(detail.downloadedBytes) || 0,
+      totalBytes: Number(detail.totalBytes) || 0,
+      localPath: detail.localPath || '',
+      reason: detail.reason,
+      httpStatus: detail.httpStatus,
+    });
+    if (status === 'successful' || status === 'failed') {
+      cleanup();
+    }
+  };
+
+  window.addEventListener('android_update_download_progress', onEvent);
+  try {
+    bridge.downloadUpdateApkAsync(reqId, JSON.stringify(urls), fileName);
+  } catch {
+    cleanup();
+    return null;
+  }
+  return cleanup;
 }
 
 export type { InstalledApp };
