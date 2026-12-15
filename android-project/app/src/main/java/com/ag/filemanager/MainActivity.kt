@@ -60,6 +60,7 @@ class MainActivity : Activity() {
     private var webView: WebView? = null
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var lastPermissionState: Boolean = false
+    private val navExecutor = Executors.newFixedThreadPool(2)
     private val ioExecutor = Executors.newFixedThreadPool(3)
     private val thumbExecutor = Executors.newFixedThreadPool(2)
     private val pendingUninstallQueue = ArrayDeque<String>()
@@ -110,6 +111,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        navExecutor.shutdownNow()
         ioExecutor.shutdownNow()
         thumbExecutor.shutdownNow()
         super.onDestroy()
@@ -501,7 +503,9 @@ class MainActivity : Activity() {
             forcedParentId: String? = null,
             internalRoot: String = getInternalRootCanonical(),
             sdRoot: String? = getSdRootCanonical(),
-            allowThumbCreate: Boolean = true
+            allowThumbLookup: Boolean = false,
+            allowThumbCreate: Boolean = false,
+            includeChildCount: Boolean = false
         ): JSONObject {
             val canonical = file.absolutePath
             val isDir = file.isDirectory
@@ -519,12 +523,27 @@ class MainActivity : Activity() {
                 put("modifiedAt", file.lastModified())
                 put("hidden", file.name.startsWith("."))
                 put("realPath", canonical)
+                if (isDir && includeChildCount) {
+                    val childNames = try {
+                        file.list()
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (childNames != null) {
+                        var visibleCount = 0
+                        for (childName in childNames) {
+                            if (!childName.startsWith(".")) visibleCount++
+                        }
+                        put("directItemCount", childNames.size)
+                        put("directVisibleItemCount", visibleCount)
+                    }
+                }
                 if (!isDir) {
                     val lower = file.name.lowercase()
                     if (kind == "image" || kind == "video" || kind == "audio" || lower.endsWith(".pdf")) {
                         put("mediaUrl", Uri.fromFile(file).toString())
                     }
-                    if (kind == "image" || kind == "video") {
+                    if (allowThumbLookup && (kind == "image" || kind == "video")) {
                         getOrGenerateThumbUri(file, kind == "video", allowThumbCreate)?.let {
                             put("thumbnailUrl", it)
                         }
@@ -611,7 +630,9 @@ class MainActivity : Activity() {
                         forcedParentId = resolvedParentId,
                         internalRoot = internalRoot,
                         sdRoot = sdRoot,
-                        allowThumbCreate = false
+                        allowThumbLookup = false,
+                        allowThumbCreate = false,
+                        includeChildCount = true
                     )
                 )
             }
@@ -629,7 +650,7 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun listDirectoryAsync(requestId: String, path: String?) {
-            ioExecutor.execute {
+            navExecutor.execute {
                 val items = try {
                     buildDirectoryJsonArray(path)
                 } catch (_: Exception) {
@@ -683,7 +704,9 @@ class MainActivity : Activity() {
                             forcedParentId = resolvedParentId,
                             internalRoot = internalRoot,
                             sdRoot = sdRoot,
-                            allowThumbCreate = false
+                            allowThumbLookup = false,
+                            allowThumbCreate = false,
+                            includeChildCount = false
                         )
                     )
                     scannedCount++

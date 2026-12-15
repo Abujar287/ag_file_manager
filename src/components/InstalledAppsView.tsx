@@ -167,6 +167,41 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
   const allFilteredSelected =
     filteredApps.length > 0 && filteredApps.every((a) => selectedSet.has(a.packageName));
 
+  const { canRangeSelect, hasRangeGap } = useMemo(() => {
+    if (selectedPackages.length < 2) return { canRangeSelect: false, hasRangeGap: false };
+    let first = -1;
+    let last = -1;
+    for (let i = 0; i < filteredApps.length; i++) {
+      if (selectedSet.has(filteredApps[i].packageName)) {
+        if (first === -1) first = i;
+        last = i;
+      }
+    }
+    if (first === -1 || last <= first) return { canRangeSelect: false, hasRangeGap: false };
+    let gap = false;
+    for (let i = first + 1; i < last; i++) {
+      if (!selectedSet.has(filteredApps[i].packageName)) {
+        gap = true;
+        break;
+      }
+    }
+    return { canRangeSelect: true, hasRangeGap: gap };
+  }, [selectedPackages.length, filteredApps, selectedSet]);
+
+  const handleSelectRange = useCallback(() => {
+    let first = -1;
+    let last = -1;
+    for (let i = 0; i < filteredApps.length; i++) {
+      if (selectedSet.has(filteredApps[i].packageName)) {
+        if (first === -1) first = i;
+        last = i;
+      }
+    }
+    if (first === -1 || last <= first) return;
+    const rangePkgs = filteredApps.slice(first, last + 1).map((a) => a.packageName);
+    setSelectedPackages((prev) => Array.from(new Set([...prev, ...rangePkgs])));
+  }, [filteredApps, selectedSet]);
+
   const toggleSelect = useCallback((packageName: string) => {
     setSelectedPackages((prev) =>
       prev.includes(packageName)
@@ -275,6 +310,79 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
 
   return (
     <div className="max-w-5xl mx-auto pb-24">
+      {/* Multi-Select Header Bar */}
+      {isSelecting && (
+        <div className="sticky top-14 z-20 px-3 sm:px-6 py-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSelectedPackages([])}
+              className="p-1 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+              aria-label="Clear selection"
+            >
+              <X size={18} />
+            </button>
+            <div className="flex items-center gap-2 min-w-0 truncate">
+              <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                {selectedPackages.length}/{filteredApps.length}
+              </span>
+              {selectedBytes > 0 && (
+                <span className="text-xs font-semibold text-blue-700 dark:text-blue-300 tabular-nums bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 rounded-md shrink-0">
+                  {formatBytes(selectedBytes, 2)}
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                setSelectedPackages(
+                  allFilteredSelected ? [] : filteredApps.map((a) => a.packageName)
+                )
+              }
+              className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline px-2 py-1 shrink-0 whitespace-nowrap"
+            >
+              {allFilteredSelected ? 'Deselect All' : 'Select All'}
+            </button>
+            <button
+              type="button"
+              onClick={handleSelectRange}
+              disabled={!canRangeSelect}
+              title={
+                canRangeSelect
+                  ? hasRangeGap
+                    ? 'Select all items between first and last selected'
+                    : 'Range selected'
+                  : 'Select 2 or more items to select range'
+              }
+              aria-label="Select range"
+              className="p-1.5 rounded-lg text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:pointer-events-none shrink-0"
+            >
+              <svg
+                width="17"
+                height="17"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M4 8V5a1 1 0 0 1 1-1h3" />
+                <path d="M16 4h3a1 1 0 0 1 1 1v3" />
+                <path d="M20 16v3a1 1 0 0 1-1 1h-3" />
+                <path d="M8 20H5a1 1 0 0 1-1-1v-3" />
+                <path d="M7 12h10" />
+                <path d="m10 9-3 3 3 3" />
+                <path d="m14 9 3 3-3 3" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Filter & Search Bar */}
       <div className="px-4 sm:px-6 py-3 space-y-2.5">
         <div className="relative">
@@ -339,43 +447,6 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
           )}
         </div>
       </div>
-
-      {/* Multi-Select Banner */}
-      {isSelecting && (
-        <div className="mx-4 sm:mx-6 mb-3 px-4 py-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 flex items-center justify-between gap-3 shadow-xs">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => setSelectedPackages([])}
-              className="p-1 rounded-lg text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 shrink-0"
-              aria-label="Clear selection"
-            >
-              <X size={17} />
-            </button>
-            <div className="flex items-center gap-2 min-w-0 truncate">
-              <span className="text-sm font-semibold text-blue-900 dark:text-blue-100 tabular-nums">
-                {selectedPackages.length} selected
-              </span>
-              {selectedBytes > 0 && (
-                <span className="text-xs font-bold text-blue-700 dark:text-blue-300 tabular-nums bg-blue-100/90 dark:bg-blue-900/60 px-2 py-0.5 rounded-md shrink-0">
-                  {formatBytes(selectedBytes, 2)}
-                </span>
-              )}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() =>
-              setSelectedPackages(
-                allFilteredSelected ? [] : filteredApps.map((a) => a.packageName)
-              )
-            }
-            className="text-xs font-semibold text-blue-700 dark:text-blue-300 hover:underline px-2 py-1 shrink-0 whitespace-nowrap"
-          >
-            {allFilteredSelected ? 'Deselect All' : 'Select All'}
-          </button>
-        </div>
-      )}
 
       {/* App List */}
       {loading && apps.length === 0 ? (

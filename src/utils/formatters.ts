@@ -78,7 +78,9 @@ const folderStatsWeakCache = new WeakMap<
 
 export function computeFolderStatsFromMap(
   folderId: string,
-  childrenMap: ChildrenMap
+  childrenMap: ChildrenMap,
+  folderNode?: FileNode,
+  showHidden = false
 ): { itemCount: number; totalSize: number; fileCount: number; folderCount: number } {
   let cache = folderStatsWeakCache.get(childrenMap);
   if (!cache) {
@@ -86,7 +88,9 @@ export function computeFolderStatsFromMap(
     folderStatsWeakCache.set(childrenMap, cache);
   }
   const hit = cache.get(folderId);
-  if (hit) return hit;
+  if (hit && (hit.itemCount > 0 || folderNode?.directItemCount === undefined)) {
+    return hit;
+  }
 
   const directChildren = childrenMap.get(folderId) || [];
   let totalSize = 0;
@@ -111,8 +115,15 @@ export function computeFolderStatsFromMap(
     }
   }
 
+  const fallbackDirectCount =
+    directChildren.length === 0 && folderNode?.directItemCount !== undefined
+      ? showHidden
+        ? folderNode.directItemCount
+        : (folderNode.directVisibleItemCount ?? folderNode.directItemCount)
+      : directChildren.length;
+
   const res = {
-    itemCount: directChildren.length,
+    itemCount: fallbackDirectCount,
     totalSize,
     fileCount,
     folderCount,
@@ -184,6 +195,8 @@ export function getNodePath(nodeId: string, allNodes: FileNode[]): string {
   return parts.join('/') || '/storage/emulated/0';
 }
 
+const NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
 export function sortFileNodes(
   nodes: FileNode[],
   sortBy: SortBy,
@@ -204,7 +217,7 @@ export function sortFileNodes(
     const cached = sizeCache.get(node.id);
     if (cached !== undefined) return cached;
     const total = childrenMap
-      ? computeFolderStatsFromMap(node.id, childrenMap).totalSize
+      ? computeFolderStatsFromMap(node.id, childrenMap, node, showHidden).totalSize
       : 0;
     sizeCache.set(node.id, total);
     return total;
@@ -217,13 +230,13 @@ export function sortFileNodes(
 
     let cmp = 0;
     if (sortBy === 'name') {
-      cmp = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+      cmp = NAME_COLLATOR.compare(a.name, b.name);
     } else if (sortBy === 'size') {
       cmp = getSize(a) - getSize(b);
     } else if (sortBy === 'date') {
       cmp = a.modifiedAt - b.modifiedAt;
     } else if (sortBy === 'type') {
-      cmp = a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name);
+      cmp = a.kind.localeCompare(b.kind) || NAME_COLLATOR.compare(a.name, b.name);
     }
 
     return cmp * dir;
@@ -249,7 +262,8 @@ const folderVisualWeakCache = new WeakMap<
 
 export function getFolderVisualMetaFromMap(
   folder: FileNode,
-  childrenMap: ChildrenMap
+  childrenMap: ChildrenMap,
+  showHidden = false
 ): {
   isEmpty: boolean;
   badgeKind: FolderBadgeKind;
@@ -261,10 +275,14 @@ export function getFolderVisualMetaFromMap(
     folderVisualWeakCache.set(childrenMap, cache);
   }
   const hit = cache.get(folder.id);
-  if (hit) return hit;
+  if (hit && (!hit.isEmpty || folder.directItemCount === undefined)) return hit;
 
   const direct = childrenMap.get(folder.id) || [];
-  if (direct.length === 0) {
+  const knownDirectCount = showHidden
+    ? (folder.directItemCount ?? 0)
+    : (folder.directVisibleItemCount ?? folder.directItemCount ?? 0);
+
+  if (direct.length === 0 && knownDirectCount === 0) {
     const emptyRes = { isEmpty: true, badgeKind: 'none' as FolderBadgeKind };
     cache.set(folder.id, emptyRes);
     return emptyRes;

@@ -18,6 +18,8 @@ export interface FileNode {
   hash?: string; // used for duplicate file detection
   isAppCache?: boolean;
   realPath?: string; // absolute device filesystem path when running inside Android APK
+  directItemCount?: number;
+  directVisibleItemCount?: number;
 }
 
 export type SortBy = 'name' | 'size' | 'date' | 'type';

@@ -446,6 +446,44 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
     visibleSelectableIds.length > 0 &&
     visibleSelectableIds.every((id) => selectedIds.includes(id));
 
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const { canRangeSelect, hasRangeGap } = useMemo(() => {
+    if (selectedIds.length < 2 || visibleSelectableIds.length < 2) {
+      return { canRangeSelect: false, hasRangeGap: false };
+    }
+    let first = -1;
+    let last = -1;
+    for (let i = 0; i < visibleSelectableIds.length; i++) {
+      if (selectedSet.has(visibleSelectableIds[i])) {
+        if (first === -1) first = i;
+        last = i;
+      }
+    }
+    if (first === -1 || last <= first) return { canRangeSelect: false, hasRangeGap: false };
+    let gap = false;
+    for (let i = first + 1; i < last; i++) {
+      if (!selectedSet.has(visibleSelectableIds[i])) {
+        gap = true;
+        break;
+      }
+    }
+    return { canRangeSelect: true, hasRangeGap: gap };
+  }, [selectedIds.length, visibleSelectableIds, selectedSet]);
+
+  const handleSelectRange = useCallback(() => {
+    let first = -1;
+    let last = -1;
+    for (let i = 0; i < visibleSelectableIds.length; i++) {
+      if (selectedSet.has(visibleSelectableIds[i])) {
+        if (first === -1) first = i;
+        last = i;
+      }
+    }
+    if (first === -1 || last <= first) return;
+    const rangeIds = visibleSelectableIds.slice(first, last + 1);
+    setSelectedIds((prev) => Array.from(new Set([...prev, ...rangeIds])));
+  }, [visibleSelectableIds, selectedSet]);
+
   const selectedNodes = useMemo(() => {
     const pool = tool === 'empty_folders' && nativeEmptyFolders ? nativeEmptyFolders : files;
     return pool.filter((f) => selectedIds.includes(f.id));
@@ -578,7 +616,9 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
         <div className="px-3.5 sm:px-4 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900/60 flex items-center justify-between gap-2 text-xs sm:text-sm">
           <div className="flex items-center gap-2 min-w-0 truncate">
             <span className="font-semibold text-blue-700 dark:text-blue-300 tabular-nums">
-              {selectedIds.length} selected
+              {visibleSelectableIds.length > 0
+                ? `${selectedIds.length}/${visibleSelectableIds.length}`
+                : `${selectedIds.length} selected`}
             </span>
             {selectedBytes > 0 && (
               <span className="text-xs font-bold text-blue-700 dark:text-blue-300 tabular-nums bg-blue-100/90 dark:bg-blue-900/60 px-2 py-0.5 rounded-md shrink-0">
@@ -586,13 +626,49 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
               </span>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => setSelectedIds([])}
-            className="text-[11px] sm:text-xs font-medium text-blue-700 dark:text-blue-300 hover:underline flex items-center gap-1 shrink-0 whitespace-nowrap"
-          >
-            <X size={13} /> Clear
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleSelectRange}
+              disabled={!canRangeSelect}
+              title={
+                canRangeSelect
+                  ? hasRangeGap
+                    ? 'Select all items between first and last selected'
+                    : 'Range selected'
+                  : 'Select 2 or more items to select range'
+              }
+              aria-label="Select range"
+              className="p-1 rounded-lg text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 disabled:opacity-40 disabled:pointer-events-none shrink-0"
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M4 8V5a1 1 0 0 1 1-1h3" />
+                <path d="M16 4h3a1 1 0 0 1 1 1v3" />
+                <path d="M20 16v3a1 1 0 0 1-1 1h-3" />
+                <path d="M8 20H5a1 1 0 0 1-1-1v-3" />
+                <path d="M7 12h10" />
+                <path d="m10 9-3 3 3 3" />
+                <path d="m14 9 3 3-3 3" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="text-[11px] sm:text-xs font-medium text-blue-700 dark:text-blue-300 hover:underline flex items-center gap-1 shrink-0 whitespace-nowrap"
+            >
+              <X size={13} /> Clear
+            </button>
+          </div>
         </div>
       )}
 
@@ -1020,7 +1096,8 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
                       type="button"
                       onClick={() => {
                         setMoreMenuOpen(false);
-                        onRenameRequest(selectedIds);
+                        const ordered = visibleSelectableIds.filter((id) => selectedSet.has(id));
+                        onRenameRequest(ordered.length > 0 ? ordered : selectedIds);
                       }}
                       className="w-full px-4 py-2.5 flex items-center gap-3 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                     >

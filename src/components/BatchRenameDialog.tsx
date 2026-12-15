@@ -19,14 +19,20 @@ export const BatchRenameDialog: React.FC<BatchRenameDialogProps> = ({
   const [newName, setNewName] = useState(() =>
     items.length === 1 ? getBaseName(items[0].name) : 'File'
   );
-  const [startNumber, setStartNumber] = useState('1');
+  const [startNumber, setStartNumber] = useState(() => (items.length === 1 ? '' : '1'));
   const [prefix, setPrefix] = useState('AG_');
   const [extensionOverride, setExtensionOverride] = useState('');
 
   const previewList = useMemo(() => {
-    const startNum = Number.parseInt(startNumber, 10);
-    const baseNum = Number.isNaN(startNum) ? 1 : startNum;
-    const cleanExt = extensionOverride.trim().replace(/^\.+/, '');
+    const trimmedStart = startNumber.trim();
+    const hasExplicitStart = trimmedStart.length > 0 && /^\d+$/.test(trimmedStart);
+    const baseNum = hasExplicitStart ? Number.parseInt(trimmedStart, 10) : 1;
+    const padWidth = hasExplicitStart ? trimmedStart.length : 1;
+
+    const rawExt = extensionOverride.trim().replace(/^\.+/, '').replace(/[\\/:*?"<>|\0]/g, '');
+    const cleanExt = rawExt.toLowerCase() === 'default' ? '' : rawExt;
+    const sanitizedPrefix = prefix.replace(/[\\/:*?"<>|\0]/g, '');
+    const rawStem = newName.replace(/[\\/:*?"<>|\0]/g, '');
 
     return items.map((item, idx) => {
       const origBase = item.kind === 'folder' ? item.name : getBaseName(item.name);
@@ -35,23 +41,43 @@ export const BatchRenameDialog: React.FC<BatchRenameDialogProps> = ({
 
       let computedBase = '';
       if (mode === 'new_name_number') {
-        const stem = newName.trim() || 'File';
-        computedBase = items.length === 1 && startNumber === '' ? stem : `${stem}_${baseNum + idx}`;
+        const stem = rawStem.trim() || 'File';
+        if (items.length === 1 && !hasExplicitStart) {
+          computedBase = stem;
+        } else {
+          const formattedNum = String(baseNum + idx).padStart(padWidth, '0');
+          const separator = /[_-\s]$/.test(rawStem) ? '' : '_';
+          computedBase = `${rawStem.trimEnd() ? rawStem.replace(/^\s+/, '') : stem}${
+            rawStem.trim() ? separator : '_'
+          }${formattedNum}`;
+        }
       } else {
-        computedBase = `${prefix}${origBase}`;
+        computedBase = `${sanitizedPrefix}${origBase}` || origBase;
       }
 
       const finalName = targetExt ? `${computedBase}.${targetExt}` : computedBase;
       return {
         id: item.id,
+        parentId: item.parentId ?? '',
         oldName: item.name,
         newName: finalName,
       };
     });
   }, [items, mode, newName, startNumber, prefix, extensionOverride]);
 
+  const hasDuplicateTargets = useMemo(() => {
+    const seen = new Set<string>();
+    for (const row of previewList) {
+      const key = `${row.parentId}::${row.newName.toLowerCase()}`;
+      if (seen.has(key)) return true;
+      seen.add(key);
+    }
+    return false;
+  }, [previewList]);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (hasDuplicateTargets) return;
     onConfirm(previewList.map(({ id, newName: next }) => ({ id, newName: next })));
   };
 
@@ -111,7 +137,7 @@ export const BatchRenameDialog: React.FC<BatchRenameDialogProps> = ({
                     type="text"
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
-                    placeholder="e.g. Photo"
+                    placeholder="Input a new name"
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
                   />
                 </div>
@@ -120,10 +146,11 @@ export const BatchRenameDialog: React.FC<BatchRenameDialogProps> = ({
                     Start Number
                   </label>
                   <input
-                    type="number"
-                    min={0}
+                    type="text"
+                    inputMode="numeric"
                     value={startNumber}
-                    onChange={(e) => setStartNumber(e.target.value)}
+                    onChange={(e) => setStartNumber(e.target.value.replace(/\D/g, ''))}
+                    placeholder="1, 01, 001..."
                     className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 tabular-nums focus:outline-none focus:border-blue-600"
                   />
                 </div>
@@ -137,7 +164,7 @@ export const BatchRenameDialog: React.FC<BatchRenameDialogProps> = ({
                   type="text"
                   value={prefix}
                   onChange={(e) => setPrefix(e.target.value)}
-                  placeholder="e.g. Backup_"
+                  placeholder="Input prefix"
                   className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
                 />
               </div>
@@ -147,13 +174,13 @@ export const BatchRenameDialog: React.FC<BatchRenameDialogProps> = ({
             {items.some((i) => i.kind !== 'folder') && (
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                  Extension Editor (optional)
+                  Rename extension name
                 </label>
                 <input
                   type="text"
                   value={extensionOverride}
                   onChange={(e) => setExtensionOverride(e.target.value)}
-                  placeholder="Leave blank to keep original extension (e.g. jpg, txt)"
+                  placeholder="Default (keep original)"
                   className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-sm font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
                 />
               </div>
@@ -161,8 +188,13 @@ export const BatchRenameDialog: React.FC<BatchRenameDialogProps> = ({
 
             {/* Live Preview */}
             <div>
-              <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
-                Preview
+              <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
+                <span>Preview</span>
+                {hasDuplicateTargets && (
+                  <span className="text-rose-500 font-semibold">
+                    Duplicate names in same folder
+                  </span>
+                )}
               </div>
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 max-h-40 overflow-y-auto bg-slate-50/70 dark:bg-slate-950/60">
                 {previewList.map((row) => (
@@ -193,7 +225,8 @@ export const BatchRenameDialog: React.FC<BatchRenameDialogProps> = ({
             </button>
             <button
               type="submit"
-              className="min-h-[42px] px-5 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+              disabled={hasDuplicateTargets}
+              className="min-h-[42px] px-5 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-45 disabled:pointer-events-none text-white transition-colors"
             >
               OK
             </button>

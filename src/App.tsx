@@ -359,7 +359,18 @@ export default function App() {
         }
       }
       for (const item of incoming) {
-        byId.set(item.id, item);
+        const existing = byId.get(item.id);
+        byId.set(
+          item.id,
+          existing
+            ? {
+                ...item,
+                directItemCount: item.directItemCount ?? existing.directItemCount,
+                directVisibleItemCount:
+                  item.directVisibleItemCount ?? existing.directVisibleItemCount,
+              }
+            : item
+        );
       }
       return Array.from(byId.values());
     });
@@ -586,13 +597,14 @@ export default function App() {
       loadNativeFolder('sd_root', sdRootPath);
     }
 
-    loadInstalledApps(true);
-    loadNativeTrashItems();
-
-    if (granted) {
-      triggerAsyncCategoryScan(true);
-      loadNativeEmptyFolders();
-    }
+    window.setTimeout(() => {
+      loadInstalledApps(true);
+      loadNativeTrashItems();
+      if (granted) {
+        triggerAsyncCategoryScan(true);
+        loadNativeEmptyFolders();
+      }
+    }, 120);
   };
 
   // Initialize live device storage stats & async native event listeners
@@ -1528,19 +1540,55 @@ export default function App() {
   }, []);
 
   const handleBatchRenameConfirm = (renames: { id: string; newName: string }[]) => {
+    const effectiveRenames = renames.filter((r) => {
+      const target = files.find((f) => f.id === r.id);
+      return target && target.name !== r.newName;
+    });
+
+    if (effectiveRenames.length === 0) {
+      setRenameTargetIds(null);
+      return;
+    }
+
     const bridge = getNativeBridge();
     if (bridge && typeof bridge.renamePath === 'function') {
-      for (const r of renames) {
+      const targetNamesLower = new Set(effectiveRenames.map((r) => r.newName.toLowerCase()));
+      const stagedPaths = new Map<string, string>();
+      const stamp = Date.now();
+
+      // Phase 1: Stage items whose existing name collides with any destination name in this batch
+      effectiveRenames.forEach((r, idx) => {
         const target = files.find((f) => f.id === r.id);
-        if (target?.realPath) {
-          bridge.renamePath(target.realPath, r.newName);
+        if (!target?.realPath) return;
+        if (targetNamesLower.has(target.name.toLowerCase())) {
+          const tempName = `.__ag_ren_${stamp}_${idx}_${target.name}`;
+          const ok = bridge.renamePath!(target.realPath, tempName);
+          if (ok) {
+            const parentPath = target.realPath.replace(/\/[^/]+$/, '');
+            stagedPaths.set(r.id, parentPath ? `${parentPath}/${tempName}` : tempName);
+          }
+        }
+      });
+
+      // Phase 2: Rename all items to final names
+      let renamedCount = 0;
+      const succeededMap = new Map<string, string>();
+      for (const r of effectiveRenames) {
+        const target = files.find((f) => f.id === r.id);
+        const srcPath = stagedPaths.get(r.id) || target?.realPath;
+        if (srcPath) {
+          const ok = bridge.renamePath(srcPath, r.newName);
+          if (ok) {
+            renamedCount++;
+            succeededMap.set(r.id, r.newName);
+          }
         }
       }
-      const renameMap = new Map(renames.map((r) => [r.id, r.newName]));
+
       const now = Date.now();
       setFiles((prev) =>
         prev.map((n) => {
-          const nextName = renameMap.get(n.id);
+          const nextName = succeededMap.get(n.id);
           if (!nextName) return n;
           const parentPath = n.realPath ? n.realPath.replace(/\/[^/]+$/, '') : '';
           return {
@@ -1556,11 +1604,11 @@ export default function App() {
       if (activeScreen.type === 'folder') {
         loadNativeFolder(activeScreen.folderId);
       }
-      showToast(`Renamed ${renames.length} item(s)`);
+      showToast(`Renamed ${renamedCount || effectiveRenames.length} item(s)`);
       return;
     }
 
-    const map = new Map(renames.map((r) => [r.id, r.newName]));
+    const map = new Map(effectiveRenames.map((r) => [r.id, r.newName]));
     const now = Date.now();
     setFiles((prev) =>
       prev.map((n) => {
@@ -1575,7 +1623,7 @@ export default function App() {
       })
     );
     setRenameTargetIds(null);
-    showToast(`Renamed ${renames.length} item(s)`);
+    showToast(`Renamed ${effectiveRenames.length} item(s)`);
   };
 
   const handleShare = useCallback(async (ids: string[]) => {
@@ -1912,13 +1960,14 @@ export default function App() {
   };
 
   const renameTargets = renameTargetIds
-    ? Array.from(
-        new Map(
-          [...files, ...nativeEmptyFolders]
-            .filter((f) => renameTargetIds.includes(f.id))
-            .map((f) => [f.id, f])
-        ).values()
-      )
+    ? (() => {
+        const poolById = new Map(
+          [...files, ...nativeEmptyFolders].map((f) => [f.id, f])
+        );
+        return renameTargetIds
+          .map((id) => poolById.get(id))
+          .filter((f): f is FileNode => Boolean(f));
+      })()
     : [];
 
   const currentWindowIdx =
