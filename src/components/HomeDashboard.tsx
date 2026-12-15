@@ -64,120 +64,147 @@ const MicroSdCard: React.FC<MicroSdCardProps> = memo(({
   unmountedText = 'No card found',
   onClick,
 }) => {
-  const freeBytes =
+  const effectiveFreeBytes =
     explicitFreeBytes !== undefined && explicitFreeBytes >= 0
       ? explicitFreeBytes
       : Math.max(0, totalBytes - usedBytes);
+
   const freePercent =
     isMounted && totalBytes > 0
-      ? Math.max(0, Math.min(100, Math.round((freeBytes / totalBytes) * 100)))
+      ? Math.max(0, Math.min(100, Math.round((effectiveFreeBytes / totalBytes) * 100)))
       : 0;
-  const freeMb = Math.round(freeBytes / (1024 * 1024));
-  const freeGbNum = freeMb / 1024;
 
-  const radius = 14;
+  const radius = 15;
   const circumference = 2 * Math.PI * radius;
   const displayOffset = circumference - (freePercent / 100) * circumference;
   const gradId = `microsd_grad_${id}`;
+  const sheenId = `microsd_sheen_${id}`;
 
   return (
     <button
       type="button"
       disabled={!isMounted}
       onClick={() => isMounted && onClick()}
-      className={`group relative w-full text-left rounded-2xl overflow-hidden transition-transform duration-150 focus-visible:outline-2 focus-visible:outline-blue-500 select-none ${
-        isMounted ? 'cursor-pointer active:scale-[0.98]' : 'cursor-not-allowed opacity-85'
+      className={`group relative w-full text-left overflow-hidden transition-transform duration-150 focus-visible:outline-2 focus-visible:outline-blue-500 select-none ${
+        isMounted ? 'cursor-pointer active:scale-[0.985]' : 'cursor-not-allowed opacity-75'
       }`}
     >
       <svg
-        className="absolute inset-0 w-full h-full pointer-events-none"
-        viewBox="0 0 340 140"
+        className="absolute inset-0 w-full h-full pointer-events-none drop-shadow-[0_6px_14px_rgba(0,0,0,0.35)]"
+        viewBox="0 0 340 138"
         preserveAspectRatio="none"
         aria-hidden="true"
       >
         <defs>
-          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#4A5262" />
-            <stop offset="48%" stopColor="#3E4554" />
-            <stop offset="52%" stopColor="#383E4C" />
-            <stop offset="100%" stopColor="#2E3440" />
+          <linearGradient id={gradId} x1="0" y1="0" x2="0.1" y2="1">
+            <stop offset="0%" stopColor="#656E82" />
+            <stop offset="48%" stopColor="#525A6C" />
+            <stop offset="52%" stopColor="#4A5263" />
+            <stop offset="100%" stopColor="#424959" />
+          </linearGradient>
+          <linearGradient id={sheenId} x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.24" />
+            <stop offset="50%" stopColor="#FFFFFF" stopOpacity="0.14" />
+            <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0.22" />
           </linearGradient>
         </defs>
         <path
-          d="M 14 3 H 326 Q 337 3 337 14 V 62 Q 337 66 335 67 L 333 70 L 335 73 Q 337 74 337 78 V 126 Q 337 137 326 137 H 176 L 164 130 H 108 L 96 137 H 14 Q 3 137 3 126 V 78 Q 3 74 5 73 L 7 70 L 5 67 Q 3 66 3 62 V 14 Q 3 3 14 3 Z"
+          d="M 11 2 H 329 Q 338 2 338 11 V 117 Q 338 125 330 125 H 82 L 74 135 H 56 L 51 130 H 11 Q 2 130 2 121 V 11 Q 2 2 11 2 Z"
           fill={`url(#${gradId})`}
-          stroke="#586377"
-          strokeWidth="1.5"
+          stroke="#7E889E"
+          strokeWidth="1.25"
           vectorEffect="non-scaling-stroke"
         />
-        <line x1="7" y1="70" x2="333" y2="70" stroke="#222731" strokeWidth="1.5" />
-        <line x1="7" y1="71.5" x2="333" y2="71.5" stroke="#606A7E" strokeWidth="0.8" strokeOpacity="0.4" />
+        <line
+          x1="10"
+          y1="3.2"
+          x2="330"
+          y2="3.2"
+          stroke={`url(#${sheenId})`}
+          strokeWidth="1"
+        />
+        <line
+          x1="3"
+          y1="69"
+          x2="337"
+          y2="69"
+          stroke="#252A35"
+          strokeWidth="1"
+          strokeOpacity="0.45"
+        />
+        <line
+          x1="3"
+          y1="70"
+          x2="337"
+          y2="70"
+          stroke="#FFFFFF"
+          strokeWidth="0.7"
+          strokeOpacity="0.1"
+        />
       </svg>
 
-      <div className="relative z-10 px-2 min-[360px]:px-2.5 sm:px-3 py-2.5 sm:py-3 flex items-center gap-1.5 min-[360px]:gap-2 sm:gap-2.5 min-h-[84px] sm:min-h-[94px] overflow-hidden">
-        {/* Left: Storage Gauge Circle with Normal Border showing % Free */}
-        <div className="relative w-9 h-9 min-[360px]:w-10 min-[360px]:h-10 sm:w-11 sm:h-11 shrink-0 flex items-center justify-center rounded-full border-[1.5px] border-slate-400/80 bg-[#161a22] shadow-inner">
-          <svg className="w-full h-full -rotate-90 p-0.5" viewBox="0 0 36 36" aria-hidden="true">
-            <circle cx="18" cy="18" r={radius} fill="#141820" />
-            <circle cx="18" cy="18" r={radius} fill="none" stroke="#2c3444" strokeWidth="2.5" />
-            {isMounted && (
+      <div className="relative z-10 px-2.5 min-[380px]:px-3 sm:px-4 pt-3 pb-4 sm:pt-4 sm:pb-5 flex items-center gap-2 min-[380px]:gap-2.5 sm:gap-3.5 min-h-[84px] sm:min-h-[104px] overflow-hidden">
+        {/* Left: Clean Circular Progress Ring showing Available % */}
+        <div className="relative w-10 h-10 min-[380px]:w-11 min-[380px]:h-11 sm:w-14 sm:h-14 shrink-0 flex items-center justify-center">
+          <svg className="w-full h-full -rotate-90" viewBox="0 0 38 38" aria-hidden="true">
+            <circle
+              cx="19"
+              cy="19"
+              r={radius}
+              fill="rgba(255, 255, 255, 0.04)"
+              stroke="rgba(255, 255, 255, 0.16)"
+              strokeWidth="2.6"
+            />
+            {isMounted && freePercent > 0 && (
               <circle
-                cx="18"
-                cy="18"
+                cx="19"
+                cy="19"
                 r={radius}
                 fill="none"
-                stroke="#38BDF8"
-                strokeWidth="2.5"
+                stroke="#FFFFFF"
+                strokeWidth="3"
                 strokeLinecap="round"
                 strokeDasharray={circumference}
                 strokeDashoffset={displayOffset}
               />
             )}
           </svg>
-          <span className="absolute inset-0 flex items-center justify-center text-[9px] min-[360px]:text-[10px] sm:text-xs font-bold text-white tabular-nums tracking-tight leading-none pointer-events-none select-none">
+          <span className="absolute inset-0 flex items-center justify-center text-[10px] min-[380px]:text-[11px] sm:text-sm font-medium text-white tabular-nums tracking-tight leading-none pointer-events-none select-none">
             {isMounted ? `${freePercent}%` : '0%'}
           </span>
         </div>
 
-        {/* Right Content - 3 Distinct Readable Rows */}
-        <div className="flex-1 min-w-0 overflow-hidden flex flex-col justify-center gap-0.5 sm:gap-1">
-          {/* Row 1: Storage Name */}
-          <div className="flex items-center justify-between gap-1 min-w-0 w-full overflow-hidden">
-            <h2 className="text-[9.5px] min-[360px]:text-[10.5px] min-[400px]:text-[11.5px] sm:text-xs font-bold text-white tracking-tight leading-none whitespace-nowrap truncate min-w-0 flex-1">
+        {/* Right Content - Title + Arrow, Available / Total */}
+        <div className="flex-1 min-w-0 overflow-hidden flex flex-col justify-center gap-1 sm:gap-1.5">
+          <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 w-full">
+            <h2 className="text-[11px] min-[380px]:text-xs sm:text-[15px] font-medium text-white tracking-tight leading-tight whitespace-nowrap truncate">
               {title}
             </h2>
             {isMounted && (
               <ArrowRight
-                size={11}
-                className="text-slate-400 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0 ml-0.5"
+                size={13}
+                strokeWidth={1.8}
+                className="text-slate-300/70 group-hover:text-white group-hover:translate-x-0.5 transition-all shrink-0"
               />
             )}
           </div>
 
-          {/* Row 2: Free Space / Total Space */}
-          <div className="text-[8.5px] min-[360px]:text-[9px] min-[400px]:text-[10px] sm:text-xs tabular-nums leading-tight font-semibold min-w-0 overflow-hidden">
+          <div className="text-[9.5px] min-[380px]:text-[10.5px] sm:text-xs tabular-nums leading-tight min-w-0 overflow-hidden">
             {isMounted ? (
-              <div className="flex items-center gap-1 whitespace-nowrap overflow-hidden">
-                <span className="text-white font-bold shrink-0">
-                  {freeGbNum.toFixed(2)} GB
+              <div className="flex items-baseline gap-1 whitespace-nowrap overflow-hidden">
+                <span className="text-[#fb923c] font-semibold shrink-0">
+                  {formatBytes(effectiveFreeBytes, 2)}
                 </span>
-                <span className="text-slate-400 shrink-0">
-                  / {formatBytes(totalBytes, 1)}
+                <span className="text-slate-300/75 font-normal truncate">
+                  / {formatBytes(totalBytes, 2)}
                 </span>
               </div>
             ) : (
-              <span className="text-slate-400 italic font-medium whitespace-nowrap block">
+              <span className="text-slate-300/70 font-normal whitespace-nowrap block truncate">
                 {unmountedText}
               </span>
             )}
           </div>
-
-          {/* Row 3: Free Space in MB */}
-          {isMounted && (
-            <div className="text-[8.5px] min-[360px]:text-[9px] min-[400px]:text-[10px] sm:text-xs text-slate-300 tabular-nums leading-tight font-medium whitespace-nowrap overflow-hidden">
-              <span className="text-sky-300 font-bold">{freeMb.toLocaleString()} MB</span> Free
-            </div>
-          )}
         </div>
       </div>
     </button>
@@ -385,12 +412,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = memo(({
         </section>
       )}
 
-      {/* 1. Storage Overview — Distinct Subtle Container Background */}
-      <section
-        aria-label="Storage Overview"
-        className="p-1.5 sm:p-4 rounded-3xl bg-[#1b2230]/90 border border-slate-800 shadow-sm"
-      >
-        <div className="grid grid-cols-2 gap-2 sm:gap-4">
+      {/* 1. Storage Overview */}
+      <section aria-label="Storage Overview" className="pt-1">
+        <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
           {/* Internal Storage Card */}
           <MicroSdCard
             id="internal"
