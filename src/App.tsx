@@ -1,5 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Home } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActiveScreen,
   AnalyzerToolType,
@@ -7,6 +6,7 @@ import {
   CategoryType,
   ClipboardState,
   FileNode,
+  FolderSizeStats,
   InstalledApp,
   SelectionHeaderState,
   SortBy,
@@ -23,6 +23,7 @@ import { HomeDashboard } from './components/HomeDashboard';
 import { FileBrowser } from './components/FileBrowser';
 import { AnalyzerView } from './components/AnalyzerView';
 import { InstalledAppsView } from './components/InstalledAppsView';
+import { WindowsManagerView } from './components/WindowsManagerView';
 import { MoveTargetModal } from './components/MoveTargetModal';
 import { BatchRenameDialog } from './components/BatchRenameDialog';
 import { UpdateModal } from './components/UpdateModal';
@@ -44,7 +45,9 @@ import {
   getLiveStorageStats,
   getNativeBridge,
   getRunningAppVersion,
+  invalidateNativeFolderSizeCache,
   isRunningInAndroidApp,
+  requestNativeFolderSizes,
   requestStoragePermission,
 } from './services/deviceStorageService';
 import { APP_VERSION_NAME } from './versionInfo';
@@ -57,6 +60,7 @@ function screensEqual(a: ActiveScreen, b: ActiveScreen): boolean {
   if (a.type !== b.type) return false;
   switch (a.type) {
     case 'home':
+    case 'windows':
     case 'settings':
     case 'about':
       return true;
@@ -73,6 +77,8 @@ function getScreenTitle(screen: ActiveScreen, files: FileNode[]): string {
   switch (screen.type) {
     case 'home':
       return 'Home';
+    case 'windows':
+      return 'Windows';
     case 'folder': {
       const node = files.find((f) => f.id === screen.folderId);
       return node?.name || 'Folder';
@@ -232,6 +238,8 @@ export default function App() {
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [detectedUpdateManifest, setDetectedUpdateManifest] = useState<RemoteUpdateManifest | null>(null);
   const [selectionHeader, setSelectionHeader] = useState<SelectionHeaderState | null>(null);
+  const [selectionResetToken, setSelectionResetToken] = useState(0);
+  const [nativeFolderSizes, setNativeFolderSizes] = useState<Record<string, FolderSizeStats>>({});
   const [viewSortModalOpen, setViewSortModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -272,6 +280,11 @@ export default function App() {
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
+  }, []);
+
+  const clearSelectionImmediately = useCallback(() => {
+    setSelectionHeader(null);
+    setSelectionResetToken((n) => n + 1);
   }, []);
 
   useEffect(() => {
@@ -458,6 +471,45 @@ export default function App() {
   const lastAppsScanAtRef = useRef<number>(0);
   const pendingEmptyFoldersReqRef = useRef<string | null>(null);
   const pendingTrashReqRef = useRef<string | null>(null);
+  const pendingFolderSizeReqRef = useRef<string | null>(null);
+
+  const invalidateFolderCaches = useCallback((paths?: string[]) => {
+    if (!paths || paths.length === 0) {
+      setNativeFolderSizes({});
+    } else {
+      setNativeFolderSizes((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const rawPath of paths) {
+          if (!rawPath) continue;
+          const normalized = rawPath.replace(/\/+$/, '');
+          for (const key of Object.keys(next)) {
+            if (
+              key === normalized ||
+              key.startsWith(`${normalized}/`) ||
+              normalized.startsWith(`${key}/`)
+            ) {
+              delete next[key];
+              changed = true;
+            }
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+    invalidateNativeFolderSizeCache(paths);
+  }, []);
+
+  const requestSubfolderSizes = useCallback((childNodes: FileNode[]) => {
+    if (!isRunningInAndroidApp()) return;
+    const paths = childNodes
+      .filter((n) => n.kind === 'folder' && !n.trashed && Boolean(n.realPath))
+      .map((n) => n.realPath as string);
+    if (paths.length === 0) return;
+    const reqId = `fsize_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    pendingFolderSizeReqRef.current = reqId;
+    requestNativeFolderSizes(reqId, paths);
+  }, []);
 
   const loadNativeFolder = useCallback((folderId: string, explicitPath?: string) => {
     const bridge = getNativeBridge();
@@ -499,13 +551,14 @@ export default function App() {
               parentId: folderId,
             }));
             mergeNativeNodes(folderId, normalized, true);
+            requestSubfolderSizes(normalized);
           }
         }
       } catch (e) {
         console.warn('Native directory reading failed:', e);
       }
     }
-  }, [mergeNativeNodes]);
+  }, [mergeNativeNodes, requestSubfolderSizes]);
 
   const triggerAsyncCategoryScan = useCallback((force = false) => {
     const bridge = getNativeBridge();
@@ -703,6 +756,42 @@ export default function App() {
         parentId: folderId,
       }));
       mergeNativeNodes(folderId, normalized, true);
+      requestSubfolderSizes(normalized);
+    };
+    const onFolderSizesResult = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail as {
+        requestId?: string;
+        results?: Array<{
+          path?: string;
+          totalBytes?: number;
+          fileCount?: number;
+          folderCount?: number;
+        }>;
+      };
+      if (!detail?.results || !Array.isArray(detail.results) || detail.results.length === 0) return;
+      setNativeFolderSizes((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const r of detail.results!) {
+          if (!r?.path) continue;
+          const entry: FolderSizeStats = {
+            totalBytes: Number(r.totalBytes) || 0,
+            fileCount: Number(r.fileCount) || 0,
+            folderCount: Number(r.folderCount) || 0,
+          };
+          const prevHit = next[r.path];
+          if (
+            !prevHit ||
+            prevHit.totalBytes !== entry.totalBytes ||
+            prevHit.fileCount !== entry.fileCount ||
+            prevHit.folderCount !== entry.folderCount
+          ) {
+            next[r.path] = entry;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
     };
     const onCategoriesResult = (ev: Event) => {
       const detail = (ev as CustomEvent).detail as {
@@ -762,6 +851,7 @@ export default function App() {
 
     window.addEventListener('android_permission_result', onPermissionEvent);
     window.addEventListener('android_dir_result', onDirResult);
+    window.addEventListener('android_folder_sizes_result', onFolderSizesResult);
     window.addEventListener('android_categories_result', onCategoriesResult);
     window.addEventListener('android_installed_apps_result', onInstalledAppsResult);
     window.addEventListener('android_apps_changed', onAppsChanged);
@@ -771,6 +861,7 @@ export default function App() {
     return () => {
       window.removeEventListener('android_permission_result', onPermissionEvent);
       window.removeEventListener('android_dir_result', onDirResult);
+      window.removeEventListener('android_folder_sizes_result', onFolderSizesResult);
       window.removeEventListener('android_categories_result', onCategoriesResult);
       window.removeEventListener('android_installed_apps_result', onInstalledAppsResult);
       window.removeEventListener('android_apps_changed', onAppsChanged);
@@ -778,10 +869,9 @@ export default function App() {
       window.removeEventListener('android_trash_items_result', onTrashItemsResult);
       window.removeEventListener('focus', onWindowFocus);
     };
-  }, [loadInstalledApps]);
+  }, [loadInstalledApps, mergeNativeNodes, requestSubfolderSizes]);
 
   const syncScreenSideEffects = useCallback((screen: ActiveScreen) => {
-    const currentFiles = filesRef.current;
     if (screen.type === 'folder') {
       if (isRunningInAndroidApp()) {
         loadNativeFolder(screen.folderId);
@@ -789,6 +879,7 @@ export default function App() {
     } else if (screen.type === 'category' && isRunningInAndroidApp()) {
       if (screen.category === 'apps') {
         loadInstalledApps(false);
+        triggerAsyncCategoryScan(false);
       } else if (screen.category === 'recycle_bin') {
         loadNativeTrashItems();
       } else {
@@ -806,6 +897,7 @@ export default function App() {
   const navigateInActiveTab = useCallback((screen: ActiveScreen) => {
     setSearchOpen(false);
     setSearchQuery('');
+    clearSelectionImmediately();
 
     if (screen.type === 'home') {
       setUtilityScreen(null);
@@ -813,9 +905,9 @@ export default function App() {
       return;
     }
 
-    // Settings and About open as utility overlays without consuming a browsing window.
+    // Windows, Settings, and About open as dedicated pages/overlays without consuming a browsing tab.
     // Folders, Categories (including Apps), and Analyzer tools open as windows (up to MAX_WINDOWS = 6).
-    if (screen.type === 'settings' || screen.type === 'about') {
+    if (screen.type === 'windows' || screen.type === 'settings' || screen.type === 'about') {
       setUtilityScreen(screen);
       syncScreenSideEffects(screen);
       return;
@@ -1286,6 +1378,7 @@ export default function App() {
           : bridge.createTextFile?.(parentPath, name, '');
       setNewItemType(null);
       if (ok) {
+        invalidateFolderCaches([parentPath]);
         loadNativeFolder(targetParentId, parentPath);
         showToast(`Created ${name} in ${parentPath}`);
       } else {
@@ -1326,7 +1419,9 @@ export default function App() {
       if (sourcePaths.length > 0 && targetDir) {
         const ok = bridge.copyOrMovePaths(JSON.stringify(sourcePaths), targetDir, true);
         setMoveTargetIds(null);
+        clearSelectionImmediately();
         if (ok) {
+          invalidateFolderCaches([...sourcePaths, targetDir]);
           const now = Date.now();
           setFiles((prev) =>
             prev.map((n) => {
@@ -1361,8 +1456,9 @@ export default function App() {
       )
     );
     setMoveTargetIds(null);
+    clearSelectionImmediately();
     showToast(`Moved ${ids.length} item(s) to ${targetFolderNode?.name || 'folder'}`);
-  }, [loadNativeFolder, showToast]);
+  }, [clearSelectionImmediately, invalidateFolderCaches, loadNativeFolder, showToast]);
 
   const handlePaste = (targetFolderId: string) => {
     if (!clipboard) return;
@@ -1382,6 +1478,7 @@ export default function App() {
         );
         setClipboard(null);
         if (ok) {
+          invalidateFolderCaches([...sourcePaths, targetDir]);
           if (isCut) {
             const now = Date.now();
             setFiles((prev) =>
@@ -1466,8 +1563,12 @@ export default function App() {
   }, []);
 
   const handleDelete = useCallback((ids: string[], permanent = false) => {
+    clearSelectionImmediately();
     const currentFiles = filesRef.current;
     const subtreeIds = collectSubtreeIds(ids, currentFiles);
+    const affectedPaths = ids
+      .map((id) => currentFiles.find((n) => n.id === id)?.realPath)
+      .filter((p): p is string => Boolean(p));
     const bridge = getNativeBridge();
 
     if (bridge) {
@@ -1486,6 +1587,7 @@ export default function App() {
             const raw = bridge.moveToTrash(JSON.stringify(payload));
             const trashedNodes = raw ? (JSON.parse(raw) as FileNode[]) : [];
             if (Array.isArray(trashedNodes) && trashedNodes.length > 0) {
+              invalidateFolderCaches(affectedPaths);
               const normalized = trashedNodes.map((t) => ({
                 ...t,
                 trashed: true,
@@ -1505,12 +1607,11 @@ export default function App() {
       }
 
       if (permanent && typeof bridge.deletePaths === 'function') {
-        const paths = ids
-          .map((id) => currentFiles.find((n) => n.id === id)?.realPath)
-          .filter((p): p is string => Boolean(p));
+        const paths = affectedPaths;
         if (paths.length > 0) {
           const ok = bridge.deletePaths(JSON.stringify(paths), false);
           if (ok) {
+            invalidateFolderCaches(paths);
             setFiles((prev) => prev.filter((n) => !subtreeIds.has(n.id)));
             setNativeEmptyFolders((prev) => prev.filter((n) => !subtreeIds.has(n.id)));
             showToast(`Permanently deleted ${paths.length} item(s) from phone`);
@@ -1537,9 +1638,10 @@ export default function App() {
       );
       showToast(`Moved ${ids.length} item(s) to Recycle Bin`);
     }
-  }, [collectSubtreeIds, showToast]);
+  }, [clearSelectionImmediately, collectSubtreeIds, invalidateFolderCaches, showToast]);
 
   const handleRestore = useCallback((ids: string[]) => {
+    clearSelectionImmediately();
     const currentFiles = filesRef.current;
     const bridge = getNativeBridge();
     if (bridge && typeof bridge.restoreFromTrash === 'function') {
@@ -1555,8 +1657,10 @@ export default function App() {
         try {
           const raw = bridge.restoreFromTrash(JSON.stringify(payload));
           const restored = raw ? (JSON.parse(raw) as { id: string; restoredPath: string; success: boolean }[]) : [];
-          const restoredIds = new Set(restored.filter((r) => r.success).map((r) => r.id));
+          const restoredOk = restored.filter((r) => r.success);
+          const restoredIds = new Set(restoredOk.map((r) => r.id));
           if (restoredIds.size > 0) {
+            invalidateFolderCaches(restoredOk.map((r) => r.restoredPath));
             setFiles((prev) => prev.filter((n) => !restoredIds.has(n.id)));
             triggerAsyncCategoryScan(true);
             loadNativeFolder('internal_root');
@@ -1584,9 +1688,10 @@ export default function App() {
       )
     );
     showToast(`Restored ${ids.length} item(s)`);
-  }, [collectSubtreeIds, loadNativeFolder, showToast, triggerAsyncCategoryScan]);
+  }, [clearSelectionImmediately, collectSubtreeIds, invalidateFolderCaches, loadNativeFolder, showToast, triggerAsyncCategoryScan]);
 
   const handleEmptyRecycleBin = useCallback(() => {
+    clearSelectionImmediately();
     const currentFiles = filesRef.current;
     const bridge = getNativeBridge();
     if (bridge) {
@@ -1601,9 +1706,10 @@ export default function App() {
         }
       }
     }
+    invalidateFolderCaches();
     setFiles((prev) => prev.filter((n) => !n.trashed));
     showToast('Recycle Bin emptied');
-  }, [showToast]);
+  }, [clearSelectionImmediately, invalidateFolderCaches, showToast]);
 
   const requestDeleteConfirm = useCallback((ids: string[], permanent = false) => {
     if (ids.length === 0) return;
@@ -1622,6 +1728,7 @@ export default function App() {
 
     if (effectiveRenames.length === 0) {
       setRenameTargetIds(null);
+      clearSelectionImmediately();
       return;
     }
 
@@ -1630,11 +1737,13 @@ export default function App() {
       const targetNamesLower = new Set(effectiveRenames.map((r) => r.newName.toLowerCase()));
       const stagedPaths = new Map<string, string>();
       const stamp = Date.now();
+      const affectedPaths: string[] = [];
 
       // Phase 1: Stage items whose existing name collides with any destination name in this batch
       effectiveRenames.forEach((r, idx) => {
         const target = files.find((f) => f.id === r.id);
         if (!target?.realPath) return;
+        affectedPaths.push(target.realPath);
         if (targetNamesLower.has(target.name.toLowerCase())) {
           const tempName = `.__ag_ren_${stamp}_${idx}_${target.name}`;
           const ok = bridge.renamePath!(target.realPath, tempName);
@@ -1660,6 +1769,7 @@ export default function App() {
         }
       }
 
+      const failedCount = effectiveRenames.length - renamedCount;
       const now = Date.now();
       setFiles((prev) =>
         prev.map((n) => {
@@ -1676,10 +1786,20 @@ export default function App() {
         })
       );
       setRenameTargetIds(null);
+      clearSelectionImmediately();
+      invalidateFolderCaches(affectedPaths);
       if (activeScreen.type === 'folder') {
         loadNativeFolder(activeScreen.folderId);
+      } else {
+        triggerAsyncCategoryScan(true);
       }
-      showToast(`Renamed ${renamedCount || effectiveRenames.length} item(s)`);
+      if (renamedCount === 0) {
+        showToast('Rename failed (file conflict or permission denied)');
+      } else if (failedCount > 0) {
+        showToast(`Renamed ${renamedCount} item(s), ${failedCount} failed`);
+      } else {
+        showToast(`Renamed ${renamedCount} item(s)`);
+      }
       return;
     }
 
@@ -1698,6 +1818,7 @@ export default function App() {
       })
     );
     setRenameTargetIds(null);
+    clearSelectionImmediately();
     showToast(`Renamed ${effectiveRenames.length} item(s)`);
   };
 
@@ -1754,9 +1875,10 @@ export default function App() {
     if (srcName !== targetName && typeof bridge.renamePath === 'function') {
       bridge.renamePath(`${downloadDir}/${srcName}`, targetName);
     }
+    invalidateFolderCaches([downloadDir]);
     triggerAsyncCategoryScan(true);
     showToast(`Backed up ${targetName} to Download`);
-  }, [showToast, triggerAsyncCategoryScan]);
+  }, [invalidateFolderCaches, showToast, triggerAsyncCategoryScan]);
 
   const handleShareAppApk = useCallback((app: InstalledApp) => {
     const bridge = getNativeBridge();
@@ -1818,6 +1940,7 @@ export default function App() {
         } else if (typeof bridge.deletePaths === 'function') {
           bridge.deletePaths(JSON.stringify(paths), false);
         }
+        invalidateFolderCaches(paths);
       }
     }
     setNativeEmptyFolders((prev) => prev.filter((n) => !ids.includes(n.id)));
@@ -1826,7 +1949,7 @@ export default function App() {
     if (isRunningInAndroidApp()) {
       window.setTimeout(() => loadNativeEmptyFolders(), 250);
     }
-  }, [loadNativeEmptyFolders, showToast]);
+  }, [invalidateFolderCaches, loadNativeEmptyFolders, showToast]);
 
   const handleClearAppCache = useCallback((ids: string[]) => {
     const currentFiles = filesRef.current;
@@ -1837,17 +1960,19 @@ export default function App() {
         .filter((p): p is string => Boolean(p));
       if (paths.length > 0) {
         bridge.deletePaths(JSON.stringify(paths), false);
+        invalidateFolderCaches(paths);
       }
     }
     setFiles((prev) => prev.filter((n) => !ids.includes(n.id)));
     showToast('App cache cleared');
-  }, [showToast]);
+  }, [invalidateFolderCaches, showToast]);
 
   const handleSaveTextFile = (id: string, content: string) => {
     const bridge = getNativeBridge();
     const target = files.find((n) => n.id === id);
     if (bridge && target?.realPath && typeof bridge.writeTextFile === 'function') {
       bridge.writeTextFile(target.realPath, content);
+      invalidateFolderCaches([target.realPath]);
     }
     const byteLen = new TextEncoder().encode(content).length;
     setFiles((prev) =>
@@ -1939,10 +2064,11 @@ export default function App() {
               bridge.createTextFile(extractedPath, entry.name, entry.content || '');
             }
           }
+          invalidateFolderCaches([parentPath, extractedPath]);
         }
       }
     },
-    [activeScreen, showToast]
+    [activeScreen, invalidateFolderCaches, showToast]
   );
 
   const handleSaveApkToPublicDownloads = (filename: string, sizeBytes: number) => {
@@ -2299,10 +2425,6 @@ export default function App() {
     (category: CategoryType) => navigateInActiveTab({ type: 'category', category }),
     [navigateInActiveTab]
   );
-  const handleOpenApkFilesMemo = useCallback(
-    () => navigateInActiveTab({ type: 'category', category: 'apk_files' }),
-    [navigateInActiveTab]
-  );
   const handleRequestPermissionMemo = useCallback(() => setStoragePermissionOpen(true), []);
   const handleCopyMemo = useCallback(
     (ids: string[]) => {
@@ -2357,6 +2479,103 @@ export default function App() {
     [viewingContextFiles, files, requestDeleteConfirm]
   );
 
+  const deleteDialogSummary = useMemo(() => {
+    if (!deleteConfirm) return { itemCount: 0, totalBytes: 0 };
+    if (deleteConfirm.isEmptyBin) {
+      const trashedNodes = files.filter((f) => f.trashed);
+      const trashedBytes = trashedNodes.reduce(
+        (acc, f) => acc + (f.kind === 'folder' ? 0 : f.size),
+        0
+      );
+      return { itemCount: trashedNodes.length, totalBytes: trashedBytes };
+    }
+    const targetNodes = deleteConfirm.ids
+      .map(
+        (id) =>
+          files.find((f) => f.id === id) ||
+          nativeEmptyFolders.find((f) => f.id === id)
+      )
+      .filter((n): n is FileNode => Boolean(n));
+    let totalBytes = computeMultiSelectionStats(targetNodes, files, true).totalBytes;
+    for (const node of targetNodes) {
+      if (node.kind === 'folder' && node.realPath) {
+        const cached = nativeFolderSizes[node.realPath];
+        if (cached && cached.totalBytes > 0) {
+          const singleLocal = computeMultiSelectionStats([node], files, true).totalBytes;
+          if (cached.totalBytes > singleLocal) {
+            totalBytes += cached.totalBytes - singleLocal;
+          }
+        }
+      }
+    }
+    return { itemCount: deleteConfirm.ids.length, totalBytes };
+  }, [deleteConfirm, files, nativeEmptyFolders, nativeFolderSizes]);
+
+  const handleRefreshCurrentView = useCallback(async () => {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      invalidateFolderCaches();
+
+      const totalFilesBytes = filesRef.current.reduce(
+        (acc, f) => acc + (f.kind === 'folder' ? 0 : f.size),
+        0
+      );
+      const stats = await getLiveStorageStats(totalFilesBytes);
+      setStorageStats(stats);
+
+      const bridge = getNativeBridge();
+      const screen = activeScreenRef.current;
+
+      if (bridge) {
+        if (screen.type === 'folder') {
+          loadNativeFolder(screen.folderId);
+        } else if (screen.type === 'category') {
+          if (screen.category === 'apps') {
+            loadInstalledApps(true);
+            triggerAsyncCategoryScan(true);
+          } else if (screen.category === 'recycle_bin') {
+            loadNativeTrashItems();
+          } else {
+            triggerAsyncCategoryScan(true);
+          }
+        } else if (screen.type === 'analyzer') {
+          if (screen.tool === 'empty_folders') {
+            loadNativeEmptyFolders();
+          } else {
+            triggerAsyncCategoryScan(true);
+          }
+        } else {
+          const internalRootPath = stats.internal?.rootPath || '/storage/emulated/0';
+          const sdRootPath = stats.external?.isMounted ? stats.external.rootPath : undefined;
+          loadNativeFolder('internal_root', internalRootPath);
+          if (sdRootPath) loadNativeFolder('sd_root', sdRootPath);
+          loadInstalledApps(true);
+          triggerAsyncCategoryScan(true);
+        }
+      } else {
+        setFiles((prev) => [...prev]);
+      }
+
+      showToast('Refreshed');
+    } finally {
+      window.setTimeout(() => {
+        setIsRefreshing(false);
+        setPullDistance(0);
+        setPullStartY(null);
+      }, 260);
+    }
+  }, [
+    isRefreshing,
+    invalidateFolderCaches,
+    loadNativeFolder,
+    loadInstalledApps,
+    loadNativeTrashItems,
+    loadNativeEmptyFolders,
+    triggerAsyncCategoryScan,
+    showToast,
+  ]);
+
   const handlePullTouchStart = (e: React.TouchEvent) => {
     if (window.scrollY <= 0) {
       setPullStartY(e.touches[0].clientY);
@@ -2374,17 +2593,7 @@ export default function App() {
   };
   const handlePullTouchEnd = () => {
     if (pullDistance > 55 && !isRefreshing) {
-      setIsRefreshing(true);
-      setTimeout(() => {
-        try {
-          const raw = localStorage.getItem(FILES_STORAGE_KEY);
-          if (raw) setFiles(JSON.parse(raw));
-        } catch {}
-        setIsRefreshing(false);
-        setPullDistance(0);
-        setPullStartY(null);
-        showToast('Refreshed successfully');
-      }, 500);
+      void handleRefreshCurrentView();
     } else {
       setPullDistance(0);
       setPullStartY(null);
@@ -2456,7 +2665,7 @@ export default function App() {
         <TopBar
           onOpenDrawer={() => setDrawerOpen((prev) => !prev)}
           onGoHome={() => {
-            setSelectionHeader(null);
+            clearSelectionImmediately();
             navigateInActiveTab({ type: 'home' });
           }}
           searchQuery={searchQuery}
@@ -2465,16 +2674,20 @@ export default function App() {
           onToggleSearch={setSearchOpen}
           onNewItem={(type) => setNewItemType(type)}
           onUploadFiles={() => fileUploadInputRef.current?.click()}
+          onRefresh={() => {
+            void handleRefreshCurrentView();
+          }}
           onOpenViewSort={() => setViewSortModalOpen(true)}
+          onOpenWindowsPage={() => {
+            clearSelectionImmediately();
+            setUtilityScreen({ type: 'windows' });
+          }}
           windows={windows}
           activeWindowId={activeWindow?.id ?? null}
           isHomeActive={isHomeActive}
-          maxWindows={MAX_WINDOWS}
           onSelectWindow={handleSelectWindow}
-          onNewWindow={handleNewWindow}
           onCloseWindow={handleCloseWindow}
           onCloseOtherWindows={handleCloseOtherWindows}
-          onCloseAllWindows={handleCloseAllWindows}
           rightMenuOpen={rightMenuOpen}
           onRightMenuOpenChange={setRightMenuOpen}
         />
@@ -2507,6 +2720,8 @@ export default function App() {
               mode="search"
               searchQuery={searchQuery}
               files={files}
+              nativeFolderSizes={nativeFolderSizes}
+              selectionResetToken={selectionResetToken}
               storageStats={storageStats}
               showHidden={settings.showHiddenFiles}
               showThumbnails={settings.showThumbnails}
@@ -2531,6 +2746,20 @@ export default function App() {
               onShowProperties={setPropertiesNodes}
               onSelectionHeaderChange={setSelectionHeader}
             />
+          ) : activeScreen.type === 'windows' ? (
+            <WindowsManagerView
+              windows={windows}
+              activeWindowId={activeWindow?.id ?? null}
+              maxWindows={MAX_WINDOWS}
+              files={files}
+              installedApps={installedApps}
+              nativeFolderSizes={nativeFolderSizes}
+              onBack={handleBackStepMemo}
+              onSelectWindow={handleSelectWindow}
+              onNewWindow={handleNewWindow}
+              onCloseWindow={handleCloseWindow}
+              onCloseAllWindows={handleCloseAllWindows}
+            />
           ) : activeScreen.type === 'home' ? (
             <HomeDashboard
               files={files}
@@ -2550,7 +2779,7 @@ export default function App() {
               sortBy={settings.sortBy}
               sortOrder={settings.sortOrder}
               viewMode={settings.viewMode}
-              onOpenApkFiles={handleOpenApkFilesMemo}
+              selectionResetToken={selectionResetToken}
               onBackupApk={handleBackupAppApk}
               onShareApk={handleShareAppApk}
               onShowToast={showToast}
@@ -2564,6 +2793,8 @@ export default function App() {
                 activeScreen.type === 'category' ? activeScreen.category : undefined
               }
               files={files}
+              nativeFolderSizes={nativeFolderSizes}
+              selectionResetToken={selectionResetToken}
               storageStats={storageStats}
               showHidden={settings.showHiddenFiles}
               showThumbnails={settings.showThumbnails}
@@ -2597,6 +2828,7 @@ export default function App() {
               showThumbnails={settings.showThumbnails}
               sortBy={settings.sortBy}
               sortOrder={settings.sortOrder}
+              selectionResetToken={selectionResetToken}
               onBackHome={handleBackStepMemo}
               onSelectTool={handleSelectAnalyzerTabMemo}
               onRefreshEmptyFolders={isRunningInAndroidApp() ? loadNativeEmptyFolders : undefined}
@@ -2659,7 +2891,11 @@ export default function App() {
       {renameTargetIds && renameTargets.length > 0 && (
         <BatchRenameDialog
           items={renameTargets}
-          onCancel={() => setRenameTargetIds(null)}
+          existingFiles={files}
+          onCancel={() => {
+            setRenameTargetIds(null);
+            clearSelectionImmediately();
+          }}
           onConfirm={handleBatchRenameConfirm}
         />
       )}
@@ -2690,32 +2926,8 @@ export default function App() {
 
       <DeleteConfirmDialog
         open={Boolean(deleteConfirm)}
-        itemCount={deleteConfirm?.ids.length || 0}
-        singleItemName={
-          deleteConfirm?.ids.length === 1
-            ? (files.find((f) => f.id === deleteConfirm.ids[0]) ||
-                nativeEmptyFolders.find((f) => f.id === deleteConfirm.ids[0]))?.name
-            : undefined
-        }
-        totalBytes={
-          deleteConfirm
-            ? deleteConfirm.isEmptyBin
-              ? files
-                  .filter((f) => f.trashed)
-                  .reduce((acc, f) => acc + (f.kind === 'folder' ? 0 : f.size), 0)
-              : computeMultiSelectionStats(
-                  deleteConfirm.ids
-                    .map(
-                      (id) =>
-                        files.find((f) => f.id === id) ||
-                        nativeEmptyFolders.find((f) => f.id === id)
-                    )
-                    .filter((n): n is FileNode => Boolean(n)),
-                  files,
-                  true
-                ).totalBytes
-            : 0
-        }
+        itemCount={deleteDialogSummary.itemCount}
+        totalBytes={deleteDialogSummary.totalBytes}
         permanentOnly={Boolean(deleteConfirm?.permanentOnly)}
         isEmptyBin={Boolean(deleteConfirm?.isEmptyBin)}
         onCancel={() => setDeleteConfirm(null)}

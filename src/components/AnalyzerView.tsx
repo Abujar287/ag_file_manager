@@ -26,6 +26,7 @@ interface AnalyzerViewProps {
   showThumbnails: boolean;
   sortBy?: SortBy;
   sortOrder?: SortOrder;
+  selectionResetToken?: number;
   onBackHome?: () => void;
   onSelectTool?: (tool: AnalyzerToolType) => void;
   onRefreshEmptyFolders?: () => void;
@@ -169,6 +170,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
   showThumbnails,
   sortBy = 'name',
   sortOrder = 'asc',
+  selectionResetToken = 0,
   onSelectTool,
   onRefreshEmptyFolders,
   onOpenFolder,
@@ -198,9 +200,14 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
     lastDx: number;
   } | null>(null);
 
-  useEffect(() => {
+  const clearSelectionNow = useCallback(() => {
     setSelectedIds([]);
     setMoreMenuOpen(false);
+    onSelectionHeaderChange?.(null);
+  }, [onSelectionHeaderChange]);
+
+  useEffect(() => {
+    clearSelectionNow();
     setExpandedGroup(null);
     setVisibleLimit(40);
     activeTabBtnRef.current?.scrollIntoView({
@@ -208,7 +215,13 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
       inline: 'center',
       block: 'nearest',
     });
-  }, [tool]);
+  }, [tool, clearSelectionNow]);
+
+  useEffect(() => {
+    if (selectionResetToken > 0) {
+      clearSelectionNow();
+    }
+  }, [selectionResetToken, clearSelectionNow]);
 
   const getCachedPath = useMemo(() => {
     const byId = new Map(files.map((n) => [n.id, n]));
@@ -997,8 +1010,9 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
             <button
               type="button"
               onClick={() => {
-                onMoveFiles(selectedIds);
-                setSelectedIds([]);
+                const ids = [...selectedIds];
+                clearSelectionNow();
+                onMoveFiles(ids);
               }}
               className="flex flex-col items-center gap-1 px-3 py-1.5 rounded-xl text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40"
             >
@@ -1009,8 +1023,9 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
             <button
               type="button"
               onClick={() => {
-                onCopyFiles(selectedIds);
-                setSelectedIds([]);
+                const ids = [...selectedIds];
+                clearSelectionNow();
+                onCopyFiles(ids);
               }}
               className="flex flex-col items-center gap-1 px-3 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
             >
@@ -1021,8 +1036,9 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
             <button
               type="button"
               onClick={() => {
-                onCutFiles(selectedIds);
-                setSelectedIds([]);
+                const ids = [...selectedIds];
+                clearSelectionNow();
+                onCutFiles(ids);
               }}
               className="flex flex-col items-center gap-1 px-3 py-1.5 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
             >
@@ -1033,14 +1049,15 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
             <button
               type="button"
               onClick={() => {
+                const ids = [...selectedIds];
+                clearSelectionNow();
                 if (tool === 'empty_folders') {
-                  onCleanEmptyFolders(selectedIds);
+                  onCleanEmptyFolders(ids);
                 } else if (tool === 'app_cache') {
-                  onClearAppCache(selectedIds);
+                  onClearAppCache(ids);
                 } else {
-                  onDeleteFiles(selectedIds);
+                  onDeleteFiles(ids);
                 }
-                setSelectedIds([]);
               }}
               className="flex flex-col items-center gap-1 px-3 py-1.5 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
             >
@@ -1081,8 +1098,9 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
                     <button
                       type="button"
                       onClick={() => {
-                        setMoreMenuOpen(false);
-                        onShare(selectedIds);
+                        const ids = [...selectedIds];
+                        clearSelectionNow();
+                        onShare(ids);
                       }}
                       className="w-full px-4 py-2.5 flex items-center gap-3 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                     >
@@ -1092,8 +1110,9 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
                     <button
                       type="button"
                       onClick={() => {
-                        setMoreMenuOpen(false);
-                        onShowProperties(selectedNodes);
+                        const nodes = [...selectedNodes];
+                        clearSelectionNow();
+                        onShowProperties(nodes);
                       }}
                       className="w-full px-4 py-2.5 flex items-center gap-3 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                     >

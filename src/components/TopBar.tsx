@@ -24,6 +24,7 @@ import {
   Package,
   PackageCheck,
   PlusCircle,
+  RefreshCw,
   Search,
   Settings,
   Sparkles,
@@ -113,21 +114,20 @@ interface TopBarProps {
   onToggleSearch: (open: boolean) => void;
   onNewItem: (type: 'folder' | 'text' | 'file') => void;
   onUploadFiles: () => void;
+  onRefresh: () => void;
   onOpenViewSort: () => void;
+  onOpenWindowsPage: () => void;
   windows: TabWindow[];
   activeWindowId: string | null;
   isHomeActive: boolean;
-  maxWindows: number;
   onSelectWindow: (windowId: string) => void;
-  onNewWindow: () => void;
   onCloseWindow: (windowId: string) => void;
   onCloseOtherWindows: () => void;
-  onCloseAllWindows: () => void;
   rightMenuOpen?: boolean;
   onRightMenuOpenChange?: (open: boolean) => void;
 }
 
-type OverflowSubmenu = 'root' | 'new' | 'windows';
+type OverflowSubmenu = 'root' | 'new';
 
 export const TopBar: React.FC<TopBarProps> = ({
   onOpenDrawer,
@@ -138,16 +138,15 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleSearch,
   onNewItem,
   onUploadFiles,
+  onRefresh,
   onOpenViewSort,
+  onOpenWindowsPage,
   windows,
   activeWindowId,
   isHomeActive,
-  maxWindows,
   onSelectWindow,
-  onNewWindow,
   onCloseWindow,
   onCloseOtherWindows,
-  onCloseAllWindows,
   rightMenuOpen,
   onRightMenuOpenChange,
 }) => {
@@ -447,12 +446,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                           className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1.5"
                         >
                           <ArrowLeft size={14} />
-                          <span>
-                            Back ·{' '}
-                            {submenu === 'new'
-                              ? 'New'
-                              : `Windows (${windows.length}/${maxWindows})`}
-                          </span>
+                          <span>Back · New</span>
                         </button>
                       </div>
                     )}
@@ -471,6 +465,17 @@ export const TopBar: React.FC<TopBarProps> = ({
                           type="button"
                           onClick={() => {
                             closeMenu();
+                            onRefresh();
+                          }}
+                          className="w-full min-h-[46px] px-4 py-2.5 flex items-center gap-3.5 text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
+                        >
+                          <RefreshCw size={19} className="text-slate-600 dark:text-slate-200 shrink-0" />
+                          <span className="font-normal">Refresh</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeMenu();
                             onOpenViewSort();
                           }}
                           className="w-full min-h-[46px] px-4 py-2.5 flex items-center gap-3.5 text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
@@ -480,11 +485,21 @@ export const TopBar: React.FC<TopBarProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setSubmenu('windows')}
-                          className="w-full min-h-[46px] px-4 py-2.5 flex items-center gap-3.5 text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
+                          onClick={() => {
+                            closeMenu();
+                            onOpenWindowsPage();
+                          }}
+                          className="w-full min-h-[46px] px-4 py-2.5 flex items-center justify-between gap-2 text-left text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors"
                         >
-                          <Copy size={19} className="text-slate-600 dark:text-slate-200 shrink-0" />
-                          <span className="font-normal">Windows</span>
+                          <span className="flex items-center gap-3.5">
+                            <Copy size={19} className="text-slate-600 dark:text-slate-200 shrink-0" />
+                            <span className="font-normal">Windows</span>
+                          </span>
+                          {windows.length > 0 && (
+                            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                              {windows.length}
+                            </span>
+                          )}
                         </button>
                         <button
                           type="button"
@@ -547,92 +562,6 @@ export const TopBar: React.FC<TopBarProps> = ({
                           <Upload size={16} className="text-emerald-600" />
                           <span>Import from Device</span>
                         </button>
-                      </div>
-                    )}
-
-                    {submenu === 'windows' && (
-                      <div>
-                        <div className="py-1">
-                          {windows.length === 0 ? (
-                            <div className="px-4 py-3 text-xs text-slate-500">
-                              No open windows yet. Open a folder, category, or tool from Home.
-                            </div>
-                          ) : (
-                            windows.map((win) => {
-                              const isActive = !isHomeActive && win.id === activeWindowId;
-                              return (
-                                <div
-                                  key={win.id}
-                                  className={`px-3 py-1.5 flex items-center justify-between gap-2 ${
-                                    isActive
-                                      ? 'bg-blue-50/80 dark:bg-blue-950/30'
-                                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/80'
-                                  }`}
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      onSelectWindow(win.id);
-                                      closeMenu();
-                                    }}
-                                    className="flex-1 flex items-center gap-2 text-left min-w-0"
-                                  >
-                                    <span
-                                      className={`w-6 h-6 rounded-md flex items-center justify-center shrink-0 ${
-                                        isActive
-                                          ? 'bg-blue-600 text-white'
-                                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                                      }`}
-                                    >
-                                      {getWindowIcon(win.screen, 13)}
-                                    </span>
-                                    <span className="text-sm font-medium text-slate-800 dark:text-slate-200 truncate">
-                                      {win.title}
-                                    </span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => onCloseWindow(win.id)}
-                                    className="p-1 text-slate-400 hover:text-rose-600 rounded shrink-0"
-                                    aria-label={`Close ${win.title}`}
-                                  >
-                                    <X size={14} />
-                                  </button>
-                                </div>
-                              );
-                            })
-                          )}
-                        </div>
-                        <div className="border-t border-slate-100 dark:border-slate-800 pt-1.5 px-2.5 pb-1 space-y-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onNewWindow();
-                              closeMenu();
-                            }}
-                            disabled={windows.length >= maxWindows}
-                            className="w-full px-2.5 py-2 rounded-xl text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-left flex items-center gap-2 disabled:opacity-40 disabled:pointer-events-none"
-                          >
-                            <Layers size={14} />
-                            <span>
-                              {windows.length >= maxWindows
-                                ? `Max ${maxWindows} Windows Reached`
-                                : '+ New Window'}
-                            </span>
-                          </button>
-                          {windows.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onCloseAllWindows();
-                                closeMenu();
-                              }}
-                              className="w-full px-2.5 py-1.5 rounded-xl text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-left"
-                            >
-                              Close All Windows
-                            </button>
-                          )}
-                        </div>
                       </div>
                     )}
                   </div>

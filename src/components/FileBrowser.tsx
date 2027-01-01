@@ -20,6 +20,7 @@ import {
   CategoryType,
   ClipboardState,
   FileNode,
+  FolderSizeStats,
   SelectionHeaderState,
   SortBy,
   SortOrder,
@@ -43,7 +44,7 @@ import {
   sortFileNodes,
 } from '../utils/formatters';
 import { FileIcon } from './FileIcon';
-import { DeviceStorageStats } from '../services/deviceStorageService';
+import { DeviceStorageStats, isRunningInAndroidApp } from '../services/deviceStorageService';
 
 interface FileBrowserProps {
   mode: 'folder' | 'category' | 'search';
@@ -51,6 +52,8 @@ interface FileBrowserProps {
   category?: CategoryType;
   searchQuery?: string;
   files: FileNode[];
+  nativeFolderSizes?: Record<string, FolderSizeStats>;
+  selectionResetToken?: number;
   storageStats?: DeviceStorageStats | null;
   showHidden: boolean;
   showThumbnails: boolean;
@@ -104,6 +107,7 @@ interface RowProps {
   showThumbnails: boolean;
   showHidden: boolean;
   childrenMap: ChildrenMap;
+  nativeFolderStat?: FolderSizeStats;
   isMediaGallery?: boolean;
   onPointerDown: (id: string, e: React.PointerEvent) => void;
   onPointerMove: (e: React.PointerEvent) => void;
@@ -122,6 +126,7 @@ const FileBrowserRow = memo<RowProps>(
     showThumbnails,
     showHidden,
     childrenMap,
+    nativeFolderStat,
     isMediaGallery = false,
     onPointerDown,
     onPointerMove,
@@ -130,10 +135,35 @@ const FileBrowserRow = memo<RowProps>(
     onRowClick,
     onToggleDot,
   }) => {
-    const folderStats =
-      node.kind === 'folder'
-        ? computeFolderStatsFromMap(node.id, childrenMap, node, showHidden)
-        : null;
+    const folderStats = useMemo(() => {
+      if (node.kind !== 'folder') return null;
+      const base = computeFolderStatsFromMap(node.id, childrenMap, node, showHidden);
+      if (nativeFolderStat) {
+        return {
+          ...base,
+          totalSize: Math.max(base.totalSize, nativeFolderStat.totalBytes),
+          fileCount: Math.max(base.fileCount, nativeFolderStat.fileCount),
+          folderCount: Math.max(base.folderCount, nativeFolderStat.folderCount),
+        };
+      }
+      return base;
+    }, [node, childrenMap, showHidden, nativeFolderStat]);
+
+    const isPendingFolderSize =
+      node.kind === 'folder' &&
+      folderStats !== null &&
+      folderStats.itemCount > 0 &&
+      folderStats.totalSize === 0 &&
+      !nativeFolderStat &&
+      isRunningInAndroidApp() &&
+      Boolean(node.realPath);
+
+    const folderSizeLabel = folderStats
+      ? isPendingFolderSize
+        ? '...'
+        : formatBytes(folderStats.totalSize)
+      : '';
+
     const folderMeta =
       node.kind === 'folder'
         ? getFolderVisualMetaFromMap(node, childrenMap, showHidden)
@@ -254,7 +284,7 @@ const FileBrowserRow = memo<RowProps>(
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5 truncate">
               {node.kind === 'folder' && folderStats
-                ? `${folderStats.itemCount} items · ${formatBytes(folderStats.totalSize)}`
+                ? `${folderStats.itemCount} items · ${folderSizeLabel}`
                 : formatBytes(node.size)}
             </div>
           </div>
@@ -359,23 +389,23 @@ const FileBrowserRow = memo<RowProps>(
             )}
           </div>
 
-          <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            <div className="flex items-center gap-4 min-w-0">
+          <div className="mt-1 flex items-center justify-between gap-3 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums min-w-0">
+            <div className="flex items-center gap-3 min-w-0 overflow-hidden">
               {node.kind === 'folder' && folderStats ? (
                 <>
-                  <span className="whitespace-nowrap">
+                  <span className="shrink-0 whitespace-nowrap">
                     {folderStats.itemCount}{' '}
                     {folderStats.itemCount === 1 ? 'item' : 'items'}
                   </span>
-                  <span className="whitespace-nowrap">
-                    {formatBytes(folderStats.totalSize)}
+                  <span className="shrink-0 whitespace-nowrap text-slate-400 dark:text-slate-300">
+                    {folderSizeLabel}
                   </span>
                 </>
               ) : (
-                <span className="whitespace-nowrap">{formatBytes(node.size)}</span>
+                <span className="shrink-0 whitespace-nowrap">{formatBytes(node.size)}</span>
               )}
             </div>
-            <span className="whitespace-nowrap shrink-0 text-right">
+            <span className="whitespace-nowrap shrink-0 text-right text-slate-400 dark:text-slate-400">
               {formatDateTime(node.modifiedAt)}
             </span>
           </div>
@@ -408,6 +438,8 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
   category,
   searchQuery = '',
   files,
+  nativeFolderSizes,
+  selectionResetToken = 0,
   storageStats,
   showHidden,
   showThumbnails,
@@ -446,13 +478,24 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
   const moreMenuRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  const clearSelectionNow = useCallback(() => {
     setSelectedIds([]);
     lastSelectedIdRef.current = null;
     setMoreMenuOpen(false);
+    onSelectionHeaderChange?.(null);
+  }, [onSelectionHeaderChange]);
+
+  useEffect(() => {
+    clearSelectionNow();
     setVisibleLimit(40);
     setGalleryViewOverride(null);
-  }, [mode, folderId, category]);
+  }, [mode, folderId, category, clearSelectionNow]);
+
+  useEffect(() => {
+    if (selectionResetToken > 0) {
+      clearSelectionNow();
+    }
+  }, [selectionResetToken, clearSelectionNow]);
 
   const effectiveViewMode: ViewMode = isMediaCategory
     ? galleryViewOverride ?? 'grid'
@@ -515,8 +558,27 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
       );
     }
 
-    return sortFileNodes(items, sortBy, sortOrder, files, showHidden, childrenMap);
-  }, [mode, folderId, category, searchQuery, files, showHidden, sortBy, sortOrder, childrenMap]);
+    return sortFileNodes(
+      items,
+      sortBy,
+      sortOrder,
+      files,
+      showHidden,
+      childrenMap,
+      nativeFolderSizes
+    );
+  }, [
+    mode,
+    folderId,
+    category,
+    searchQuery,
+    files,
+    showHidden,
+    sortBy,
+    sortOrder,
+    childrenMap,
+    nativeFolderSizes,
+  ]);
 
   useEffect(() => {
     setSelectedIds((prev) => {
@@ -712,10 +774,24 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
     () => files.filter((n) => selectedSet.has(n.id)),
     [files, selectedSet]
   );
-  const selectedStats = useMemo(
-    () => computeMultiSelectionStats(selectedNodes, files, showHidden),
-    [selectedNodes, files, showHidden]
-  );
+  const selectedStats = useMemo(() => {
+    const base = computeMultiSelectionStats(selectedNodes, files, showHidden);
+    if (!nativeFolderSizes) return base;
+    let totalBytes = 0;
+    for (const node of selectedNodes) {
+      if (node.kind === 'folder') {
+        const hit = node.realPath ? nativeFolderSizes[node.realPath] : undefined;
+        if (hit && hit.totalBytes > 0) {
+          totalBytes += hit.totalBytes;
+        } else {
+          totalBytes += computeFolderStatsFromMap(node.id, childrenMap, node, showHidden).totalSize;
+        }
+      } else {
+        totalBytes += node.size;
+      }
+    }
+    return { ...base, totalBytes: Math.max(base.totalBytes, totalBytes) };
+  }, [selectedNodes, files, showHidden, nativeFolderSizes, childrenMap]);
 
   const { canRangeSelect, hasRangeGap } = useMemo(() => {
     if (selectedIds.length < 2) return { canRangeSelect: false, hasRangeGap: false };
@@ -891,6 +967,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
               showThumbnails={showThumbnails}
               showHidden={showHidden}
               childrenMap={childrenMap}
+              nativeFolderStat={node.realPath ? nativeFolderSizes?.[node.realPath] : undefined}
               isMediaGallery={isMediaCategory}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
@@ -924,6 +1001,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
                 showThumbnails={showThumbnails}
                 showHidden={showHidden}
                 childrenMap={childrenMap}
+                nativeFolderStat={node.realPath ? nativeFolderSizes?.[node.realPath] : undefined}
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onCancelLongPress={cancelLongPress}
@@ -946,6 +1024,7 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
               showThumbnails={showThumbnails}
               showHidden={showHidden}
               childrenMap={childrenMap}
+              nativeFolderStat={node.realPath ? nativeFolderSizes?.[node.realPath] : undefined}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onCancelLongPress={cancelLongPress}
@@ -999,8 +1078,9 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
                 <button
                   type="button"
                   onClick={() => {
-                    onRestore(selectedIds);
-                    setSelectedIds([]);
+                    const ids = [...selectedIds];
+                    clearSelectionNow();
+                    onRestore(ids);
                   }}
                   className="min-h-[48px] flex-1 flex flex-col items-center justify-center gap-1 rounded-xl text-blue-600 dark:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium"
                 >
@@ -1010,8 +1090,9 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
                 <button
                   type="button"
                   onClick={() => {
-                    onDelete(selectedIds, true);
-                    setSelectedIds([]);
+                    const ids = [...selectedIds];
+                    clearSelectionNow();
+                    onDelete(ids, true);
                   }}
                   className="min-h-[48px] flex-1 flex flex-col items-center justify-center gap-1 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium"
                 >
@@ -1024,8 +1105,9 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
                 <button
                   type="button"
                   onClick={() => {
-                    onCopy(selectedIds);
-                    setSelectedIds([]);
+                    const ids = [...selectedIds];
+                    clearSelectionNow();
+                    onCopy(ids);
                   }}
                   className="min-h-[48px] flex-1 flex flex-col items-center justify-center gap-1 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium"
                 >
@@ -1036,8 +1118,9 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
                 <button
                   type="button"
                   onClick={() => {
-                    onCut(selectedIds);
-                    setSelectedIds([]);
+                    const ids = [...selectedIds];
+                    clearSelectionNow();
+                    onCut(ids);
                   }}
                   className="min-h-[48px] flex-1 flex flex-col items-center justify-center gap-1 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium"
                 >
@@ -1048,8 +1131,9 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
                 <button
                   type="button"
                   onClick={() => {
-                    onDelete(selectedIds, false);
-                    setSelectedIds([]);
+                    const ids = [...selectedIds];
+                    clearSelectionNow();
+                    onDelete(ids, false);
                   }}
                   className="min-h-[48px] flex-1 flex flex-col items-center justify-center gap-1 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium"
                 >
@@ -1059,11 +1143,12 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
 
                 <button
                   type="button"
-                  onClick={() =>
-                    onRenameRequest(
-                      sortedItems.filter((item) => selectedSet.has(item.id)).map((item) => item.id)
-                    )
-                  }
+                  onClick={() => {
+                    const ordered = sortedItems
+                      .filter((item) => selectedSet.has(item.id))
+                      .map((item) => item.id);
+                    onRenameRequest(ordered.length > 0 ? ordered : selectedIds);
+                  }}
                   className="min-h-[48px] flex-1 flex flex-col items-center justify-center gap-1 rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium"
                 >
                   <Pencil size={18} />
@@ -1085,8 +1170,9 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
                       <button
                         type="button"
                         onClick={() => {
-                          onShare(selectedIds);
-                          setMoreMenuOpen(false);
+                          const ids = [...selectedIds];
+                          clearSelectionNow();
+                          onShare(ids);
                         }}
                         className="w-full px-4 py-2.5 flex items-center gap-3 text-left text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                       >
@@ -1096,9 +1182,9 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
                       <button
                         type="button"
                         onClick={() => {
-                          onToggleFavourite(selectedIds);
-                          setMoreMenuOpen(false);
-                          setSelectedIds([]);
+                          const ids = [...selectedIds];
+                          clearSelectionNow();
+                          onToggleFavourite(ids);
                         }}
                         className="w-full px-4 py-2.5 flex items-center gap-3 text-left text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                       >
@@ -1108,9 +1194,9 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
                       <button
                         type="button"
                         onClick={() => {
-                          onCompressZip(selectedIds);
-                          setMoreMenuOpen(false);
-                          setSelectedIds([]);
+                          const ids = [...selectedIds];
+                          clearSelectionNow();
+                          onCompressZip(ids);
                         }}
                         className="w-full px-4 py-2.5 flex items-center gap-3 text-left text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                       >
@@ -1121,8 +1207,9 @@ export const FileBrowser: React.FC<FileBrowserProps> = memo(({
                         <button
                           type="button"
                           onClick={() => {
-                            onShowProperties(selectedNodes);
-                            setMoreMenuOpen(false);
+                            const targets = [...selectedNodes];
+                            clearSelectionNow();
+                            onShowProperties(targets);
                           }}
                           className="w-full px-4 py-2.5 flex items-center gap-3 text-left text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                         >

@@ -1,4 +1,4 @@
-import { FileKind, FileNode, SortBy, SortOrder } from '../types/fileManager';
+import { FileKind, FileNode, FolderSizeStats, SortBy, SortOrder } from '../types/fileManager';
 
 export function formatBytes(bytes: number, decimals = 1): string {
   if (bytes <= 0) return '0 B';
@@ -7,6 +7,22 @@ export function formatBytes(bytes: number, decimals = 1): string {
   const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
   const value = bytes / Math.pow(k, i);
   return `${value.toFixed(i === 0 ? 0 : decimals)} ${sizes[i]}`;
+}
+
+export function formatAppSizeMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0.0 MB';
+  const mb = bytes / (1024 * 1024);
+  if (mb < 0.1) return `${Math.max(0.01, mb).toFixed(2)} MB`;
+  return `${mb.toFixed(1)} MB`;
+}
+
+export function formatAppSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0.0 MB';
+  const gb = 1024 * 1024 * 1024;
+  if (bytes >= gb) {
+    return `${(bytes / gb).toFixed(2)} GB`;
+  }
+  return formatAppSizeMb(bytes);
 }
 
 export function formatDateTime(epochMs: number): string {
@@ -203,7 +219,8 @@ export function sortFileNodes(
   sortOrder: SortOrder,
   allNodes: FileNode[],
   showHidden: boolean,
-  prebuiltChildrenMap?: ChildrenMap
+  prebuiltChildrenMap?: ChildrenMap,
+  nativeFolderSizes?: Record<string, FolderSizeStats>
 ): FileNode[] {
   const dir = sortOrder === 'asc' ? 1 : -1;
   const childrenMap =
@@ -216,9 +233,11 @@ export function sortFileNodes(
     if (node.kind !== 'folder') return node.size;
     const cached = sizeCache.get(node.id);
     if (cached !== undefined) return cached;
-    const total = childrenMap
+    const nativeHit = node.realPath ? nativeFolderSizes?.[node.realPath] : undefined;
+    const localTotal = childrenMap
       ? computeFolderStatsFromMap(node.id, childrenMap, node, showHidden).totalSize
       : 0;
+    const total = nativeHit ? Math.max(nativeHit.totalBytes, localTotal) : localTotal;
     sizeCache.set(node.id, total);
     return total;
   };

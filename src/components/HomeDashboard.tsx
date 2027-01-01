@@ -54,6 +54,15 @@ interface MicroSdCardProps {
   onClick: () => void;
 }
 
+function formatCapacityGb(bytes: number, totalBytes: number): string {
+  const safeBytes = Math.max(0, bytes);
+  const gb = 1024 * 1024 * 1024;
+  if (totalBytes >= gb) {
+    return `${(safeBytes / gb).toFixed(2)} GB`;
+  }
+  return formatBytes(safeBytes, 2);
+}
+
 const MicroSdCard: React.FC<MicroSdCardProps> = memo(({
   id,
   title,
@@ -64,15 +73,21 @@ const MicroSdCard: React.FC<MicroSdCardProps> = memo(({
   unmountedText = 'No card found',
   onClick,
 }) => {
-  const effectiveFreeBytes =
+  const safeTotalBytes = Math.max(0, totalBytes);
+  const rawFreeBytes =
     explicitFreeBytes !== undefined && explicitFreeBytes >= 0
       ? explicitFreeBytes
-      : Math.max(0, totalBytes - usedBytes);
+      : Math.max(0, safeTotalBytes - usedBytes);
+  const effectiveFreeBytes =
+    safeTotalBytes > 0 ? Math.min(safeTotalBytes, Math.max(0, rawFreeBytes)) : 0;
 
   const freePercent =
-    isMounted && totalBytes > 0
-      ? Math.max(0, Math.min(100, Math.round((effectiveFreeBytes / totalBytes) * 100)))
+    isMounted && safeTotalBytes > 0
+      ? Math.max(0, Math.min(100, Math.round((effectiveFreeBytes / safeTotalBytes) * 100)))
       : 0;
+
+  const freeLabel = formatCapacityGb(effectiveFreeBytes, safeTotalBytes);
+  const totalLabel = formatCapacityGb(safeTotalBytes, safeTotalBytes);
 
   const radius = 15;
   const circumference = 2 * Math.PI * radius;
@@ -174,7 +189,7 @@ const MicroSdCard: React.FC<MicroSdCardProps> = memo(({
           </span>
         </div>
 
-        {/* Right Content - Title + Arrow, Available / Total */}
+        {/* Right Content - Title + Arrow, <free> GB free / <total> GB */}
         <div className="flex-1 min-w-0 overflow-hidden flex flex-col justify-center gap-1 sm:gap-1.5">
           <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 w-full">
             <h2 className="text-[11px] min-[380px]:text-xs sm:text-[15px] font-medium text-white tracking-tight leading-tight whitespace-nowrap truncate">
@@ -189,14 +204,14 @@ const MicroSdCard: React.FC<MicroSdCardProps> = memo(({
             )}
           </div>
 
-          <div className="text-[9.5px] min-[380px]:text-[10.5px] sm:text-xs tabular-nums leading-tight min-w-0 overflow-hidden">
+          <div className="text-[9.5px] min-[380px]:text-[10.5px] sm:text-xs tabular-nums leading-snug min-w-0">
             {isMounted ? (
-              <div className="flex items-baseline gap-1 whitespace-nowrap overflow-hidden">
-                <span className="text-[#fb923c] font-semibold shrink-0">
-                  {formatBytes(effectiveFreeBytes, 2)}
+              <div className="flex flex-wrap items-baseline gap-x-1">
+                <span className="text-[#fb923c] font-semibold whitespace-nowrap">
+                  {freeLabel} free
                 </span>
-                <span className="text-slate-300/75 font-normal truncate">
-                  / {formatBytes(totalBytes, 2)}
+                <span className="text-slate-300/80 font-normal whitespace-nowrap">
+                  / {totalLabel}
                 </span>
               </div>
             ) : (

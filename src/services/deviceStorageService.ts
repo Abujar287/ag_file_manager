@@ -44,6 +44,8 @@ export interface AndroidBridgeInterface {
   findEmptyFoldersAsync?: (requestId: string) => void;
   deleteEmptyFolders?: (pathsJson: string) => boolean;
   calculatePropertiesAsync?: (requestId: string, pathsJson: string) => void;
+  calculateFolderSizesAsync?: (requestId: string, pathsJson: string) => void;
+  invalidateFolderSizeCache?: (pathsJson?: string) => void;
   getPdfPageCount?: (path: string) => number;
   renderPdfPageAsync?: (requestId: string, path: string, pageIndex: number) => void;
   createFolder?: (parentPath: string, name: string) => boolean;
@@ -78,6 +80,7 @@ export interface AndroidBridgeInterface {
   openAppDetails?: (packageName: string) => boolean;
   uninstallApp?: (packageName: string) => boolean;
   uninstallApps?: (packagesJson: string) => boolean;
+  cancelBatchUninstall?: () => void;
   getMediaThumbnailAsync?: (requestId: string, path: string) => void;
   fetchLatestUpdateManifestAsync?: (requestId: string) => void;
   downloadUpdateApkAsync?: (requestId: string, urlsJson: string, fileName: string) => void;
@@ -393,6 +396,42 @@ export function uninstallInstalledApps(packageNames: string[]): boolean {
     return uninstallInstalledApp(packageNames[0]);
   }
   return false;
+}
+
+export function cancelNativeBatchUninstall(): void {
+  const bridge = getNativeBridge();
+  if (bridge && typeof bridge.cancelBatchUninstall === 'function') {
+    try {
+      bridge.cancelBatchUninstall();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function requestNativeFolderSizes(requestId: string, paths: string[]): boolean {
+  if (paths.length === 0) return false;
+  const bridge = getNativeBridge();
+  if (bridge && typeof bridge.calculateFolderSizesAsync === 'function') {
+    try {
+      bridge.calculateFolderSizesAsync(requestId, JSON.stringify(paths));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function invalidateNativeFolderSizeCache(paths?: string[]): void {
+  const bridge = getNativeBridge();
+  if (bridge && typeof bridge.invalidateFolderSizeCache === 'function') {
+    try {
+      bridge.invalidateFolderSizeCache(paths ? JSON.stringify(paths) : '[]');
+    } catch {
+      // ignore
+    }
+  }
 }
 
 const nativeThumbCache = new Map<string, string | null>();

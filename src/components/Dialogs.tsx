@@ -2364,38 +2364,16 @@ interface DeleteConfirmDialogProps {
 export const DeleteConfirmDialog: React.FC<DeleteConfirmDialogProps> = ({
   open,
   itemCount,
-  singleItemName,
   totalBytes,
   permanentOnly = false,
-  isEmptyBin = false,
   onCancel,
   onMoveToBin,
   onDeletePermanently,
 }) => {
   if (!open) return null;
 
-  const sizeText =
-    totalBytes !== undefined && totalBytes > 0 ? formatBytes(totalBytes, 2) : undefined;
-  const sizeMbFormatted =
-    totalBytes !== undefined && totalBytes >= 1024 * 1024
-      ? `${Math.round(totalBytes / (1024 * 1024)).toLocaleString()} MB`
-      : undefined;
-
-  const title = isEmptyBin
-    ? `Empty Recycle Bin${sizeText ? ` (${sizeText})` : ''}?`
-    : permanentOnly
-      ? itemCount === 1 && singleItemName
-        ? `Delete "${singleItemName}" permanently?`
-        : `Delete ${itemCount} items permanently?`
-      : itemCount === 1 && singleItemName
-        ? `Delete "${singleItemName}"?`
-        : `Delete ${itemCount} items?`;
-
-  const description = isEmptyBin
-    ? 'All files in the Recycle Bin will be permanently deleted from your phone storage.'
-    : permanentOnly
-      ? 'This will permanently delete the selected items from your phone storage and cannot be undone.'
-      : 'Move to Recycle Bin to restore later, or delete permanently from your phone storage.';
+  const sizeLabel = formatBytes(totalBytes ?? 0, 2);
+  const countLabel = `${itemCount} ${itemCount === 1 ? 'item' : 'items'}`;
 
   return (
     <div
@@ -2403,40 +2381,28 @@ export const DeleteConfirmDialog: React.FC<DeleteConfirmDialogProps> = ({
       onClick={onCancel}
     >
       <div
-        className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-5 space-y-4"
+        className="w-full max-w-xs sm:max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-5 space-y-4"
         onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
       >
-        <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
-            <Trash2 size={20} />
-          </div>
-          <div className="min-w-0">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 break-words">
-              {title}
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-              {description}
-            </p>
-          </div>
+        <div className="space-y-1">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            Are you sure to delete?
+          </h2>
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+            {countLabel} · {sizeLabel}
+          </p>
         </div>
 
-        {totalBytes !== undefined && totalBytes > 0 && (
-          <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/70 text-xs">
-            <span className="text-slate-600 dark:text-slate-300 font-medium">Total Size to Delete:</span>
-            <span className="text-rose-600 dark:text-rose-400 font-bold tabular-nums">
-              {sizeText} {sizeMbFormatted && `(${sizeMbFormatted})`}
-            </span>
-          </div>
-        )}
-
-        <div className="flex flex-col gap-2 pt-1">
+        <div className="flex flex-col gap-2">
           {!permanentOnly && onMoveToBin && (
             <button
               type="button"
               onClick={onMoveToBin}
               className="w-full min-h-[42px] px-4 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white"
             >
-              Move to Recycle Bin{sizeText ? ` (${sizeText})` : ''}
+              Move to Recycle Bin
             </button>
           )}
           <button
@@ -2444,9 +2410,7 @@ export const DeleteConfirmDialog: React.FC<DeleteConfirmDialogProps> = ({
             onClick={onDeletePermanently}
             className="w-full min-h-[42px] px-4 py-2 rounded-xl text-sm font-semibold bg-rose-600 hover:bg-rose-700 text-white"
           >
-            {isEmptyBin
-              ? `Empty Recycle Bin${sizeText ? ` (${sizeText})` : ''}`
-              : `Delete Permanently${sizeText ? ` (${sizeText})` : ''}`}
+            Delete Permanently
           </button>
           <button
             type="button"

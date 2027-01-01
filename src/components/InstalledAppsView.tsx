@@ -11,9 +11,16 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { InstalledApp, SelectionHeaderState, SortBy, SortOrder, ViewMode } from '../types/fileManager';
-import { formatBytes, formatDateTime } from '../utils/formatters';
 import {
+  InstalledApp,
+  SelectionHeaderState,
+  SortBy,
+  SortOrder,
+  ViewMode,
+} from '../types/fileManager';
+import { formatAppSize, formatDateTime } from '../utils/formatters';
+import {
+  cancelNativeBatchUninstall,
   hasNativeMultiUninstall,
   isRunningInAndroidApp,
   launchInstalledApp,
@@ -28,11 +35,27 @@ interface InstalledAppsViewProps {
   sortBy?: SortBy;
   sortOrder?: SortOrder;
   viewMode?: ViewMode;
-  onOpenApkFiles: () => void;
+  selectionResetToken?: number;
   onBackupApk: (app: InstalledApp) => void;
   onShareApk: (app: InstalledApp) => void;
   onShowToast: (msg: string) => void;
   onSelectionHeaderChange?: (state: SelectionHeaderState | null) => void;
+}
+
+type AppsTabMode = 'user' | 'system' | 'all';
+
+interface QueueItemState {
+  packageName: string;
+  name: string;
+  status: 'pending' | 'active' | 'done' | 'skipped';
+}
+
+interface UninstallBatchState {
+  active: boolean;
+  items: QueueItemState[];
+  currentIndex: number;
+  cancelled: boolean;
+  mode: 'native' | 'preview';
 }
 
 export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
@@ -41,17 +64,21 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
   sortBy = 'name',
   sortOrder = 'asc',
   viewMode = 'list',
-  onOpenApkFiles,
+  selectionResetToken = 0,
   onBackupApk,
   onShareApk,
   onShowToast,
   onSelectionHeaderChange,
 }) => {
-  const [filterMode, setFilterMode] = useState<'all' | 'user' | 'system' | 'without_system'>('all');
+  // Default tab is strictly User Apps (non-system apps only)
+  const [filterMode, setFilterMode] = useState<AppsTabMode>('user');
   const [query, setQuery] = useState('');
   const [selectedApp, setSelectedApp] = useState<InstalledApp | null>(null);
   const [selectedPackages, setSelectedPackages] = useState<string[]>([]);
   const [visibleLimit, setVisibleLimit] = useState(40);
+  const [batchQueue, setBatchQueue] = useState<UninstallBatchState | null>(null);
+  const [previewRemovedPkgs, setPreviewRemovedPkgs] = useState<Set<string>>(() => new Set());
+
   const selectedPackagesRef = useRef<string[]>(selectedPackages);
   selectedPackagesRef.current = selectedPackages;
 
@@ -67,7 +94,91 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
     setVisibleLimit(40);
   }, [filterMode, query, sortBy, sortOrder]);
 
-  // JS-side sequential uninstall fallback when running on older native bridges without uninstallApps()
+  useEffect(() => {
+    if (selectionResetToken > 0) {
+      setSelectedPackages([]);
+    }
+  }, [selectionResetToken]);
+
+  const effectiveApps = useMemo(
+    () =>
+      previewRemovedPkgs.size > 0
+        ? apps.filter((a) => !previewRemovedPkgs.has(a.packageName))
+        : apps,
+    [apps, previewRemovedPkgs]
+  );
+
+  // Listen for native Android sequential uninstall progress events
+  useEffect(() => {
+    const onNativeQueueState = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail as {
+        active?: boolean;
+        currentPackage?: string;
+        completed?: number;
+        total?: number;
+        cancelled?: boolean;
+        lastPackage?: string;
+        lastUninstalled?: boolean;
+      };
+      if (!detail) return;
+      setBatchQueue((prev) => {
+        if (!prev || prev.mode !== 'native') return prev;
+        const nextItems = prev.items.map((item) => {
+          if (detail.lastPackage && item.packageName === detail.lastPackage) {
+            return {
+              ...item,
+              status: detail.lastUninstalled ? ('done' as const) : ('skipped' as const),
+            };
+          }
+          if (detail.active && detail.currentPackage && item.packageName === detail.currentPackage) {
+            return { ...item, status: 'active' as const };
+          }
+          return item;
+        });
+
+        const nextIdx =
+          detail.currentPackage
+            ? Math.max(
+                0,
+                nextItems.findIndex((i) => i.packageName === detail.currentPackage)
+              )
+            : Math.min(prev.items.length - 1, detail.completed ?? prev.currentIndex);
+
+        if (!detail.active) {
+          const cancelled = Boolean(detail.cancelled);
+          const cleaned = nextItems.map((it) =>
+            it.status === 'active' || (cancelled && it.status === 'pending')
+              ? { ...it, status: 'skipped' as const }
+              : it
+          );
+          if (cancelled) {
+            onShowToast('Remaining uninstalls cancelled');
+          }
+          return {
+            ...prev,
+            active: false,
+            cancelled,
+            currentIndex: nextIdx,
+            items: cleaned,
+          };
+        }
+
+        return {
+          ...prev,
+          active: true,
+          currentIndex: nextIdx,
+          items: nextItems,
+        };
+      });
+    };
+
+    window.addEventListener('android_uninstall_queue_state', onNativeQueueState);
+    return () => {
+      window.removeEventListener('android_uninstall_queue_state', onNativeQueueState);
+    };
+  }, [onShowToast]);
+
+  // JS-side sequential uninstall fallback for older native bridges without uninstallApps()
   useEffect(() => {
     const advanceFallbackQueue = () => {
       if (fallbackUninstallQueueRef.current.length === 0) return;
@@ -79,18 +190,11 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
       }
     };
 
-    const onFocus = () => {
-      advanceFallbackQueue();
-    };
-    const onAppsChanged = () => {
-      advanceFallbackQueue();
-    };
-
-    window.addEventListener('focus', onFocus);
-    window.addEventListener('android_apps_changed', onAppsChanged);
+    window.addEventListener('focus', advanceFallbackQueue);
+    window.addEventListener('android_apps_changed', advanceFallbackQueue);
     return () => {
-      window.removeEventListener('focus', onFocus);
-      window.removeEventListener('android_apps_changed', onAppsChanged);
+      window.removeEventListener('focus', advanceFallbackQueue);
+      window.removeEventListener('android_apps_changed', advanceFallbackQueue);
     };
   }, []);
 
@@ -98,18 +202,16 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
   useEffect(() => {
     setSelectedPackages((prev) => {
       if (prev.length === 0) return prev;
-      const existing = new Set(apps.map((a) => a.packageName));
+      const existing = new Set(effectiveApps.map((a) => a.packageName));
       const next = prev.filter((pkg) => existing.has(pkg));
       return next.length === prev.length ? prev : next;
     });
-  }, [apps]);
+  }, [effectiveApps]);
 
   const filteredApps = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const list = apps.filter((app) => {
-      if ((filterMode === 'user' || filterMode === 'without_system') && app.isSystemApp) {
-        return false;
-      }
+    const list = effectiveApps.filter((app) => {
+      if (filterMode === 'user' && app.isSystemApp) return false;
       if (filterMode === 'system' && !app.isSystemApp) return false;
       if (!q) return true;
       return (
@@ -139,10 +241,16 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
       }
       return cmp * dir;
     });
-  }, [apps, filterMode, query, sortBy, sortOrder]);
+  }, [effectiveApps, filterMode, query, sortBy, sortOrder]);
 
-  const userCount = useMemo(() => apps.filter((a) => !a.isSystemApp).length, [apps]);
-  const systemCount = useMemo(() => apps.filter((a) => a.isSystemApp).length, [apps]);
+  const userCount = useMemo(
+    () => effectiveApps.filter((a) => !a.isSystemApp).length,
+    [effectiveApps]
+  );
+  const systemCount = useMemo(
+    () => effectiveApps.filter((a) => a.isSystemApp).length,
+    [effectiveApps]
+  );
 
   useEffect(() => {
     const el = sentinelRef.current;
@@ -166,15 +274,17 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
 
   const isSelecting = selectedPackages.length > 0;
   const selectedSet = useMemo(() => new Set(selectedPackages), [selectedPackages]);
+
   const allFilteredSelected =
     filteredApps.length > 0 && filteredApps.every((a) => selectedSet.has(a.packageName));
 
   const { canRangeSelect, hasRangeGap } = useMemo(() => {
+    const orderedIds = filteredApps.map((a) => a.packageName);
     if (selectedPackages.length < 2) return { canRangeSelect: false, hasRangeGap: false };
     let first = -1;
     let last = -1;
-    for (let i = 0; i < filteredApps.length; i++) {
-      if (selectedSet.has(filteredApps[i].packageName)) {
+    for (let i = 0; i < orderedIds.length; i++) {
+      if (selectedSet.has(orderedIds[i])) {
         if (first === -1) first = i;
         last = i;
       }
@@ -182,33 +292,32 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
     if (first === -1 || last <= first) return { canRangeSelect: false, hasRangeGap: false };
     let gap = false;
     for (let i = first + 1; i < last; i++) {
-      if (!selectedSet.has(filteredApps[i].packageName)) {
+      if (!selectedSet.has(orderedIds[i])) {
         gap = true;
         break;
       }
     }
     return { canRangeSelect: true, hasRangeGap: gap };
-  }, [selectedPackages.length, filteredApps, selectedSet]);
+  }, [filteredApps, selectedSet, selectedPackages.length]);
 
   const handleSelectRange = useCallback(() => {
+    const orderedIds = filteredApps.map((a) => a.packageName);
     let first = -1;
     let last = -1;
-    for (let i = 0; i < filteredApps.length; i++) {
-      if (selectedSet.has(filteredApps[i].packageName)) {
+    for (let i = 0; i < orderedIds.length; i++) {
+      if (selectedSet.has(orderedIds[i])) {
         if (first === -1) first = i;
         last = i;
       }
     }
     if (first === -1 || last <= first) return;
-    const rangePkgs = filteredApps.slice(first, last + 1).map((a) => a.packageName);
-    setSelectedPackages((prev) => Array.from(new Set([...prev, ...rangePkgs])));
+    const rangeIds = orderedIds.slice(first, last + 1);
+    setSelectedPackages((prev) => Array.from(new Set([...prev, ...rangeIds])));
   }, [filteredApps, selectedSet]);
 
   const toggleSelect = useCallback((packageName: string) => {
     setSelectedPackages((prev) =>
-      prev.includes(packageName)
-        ? prev.filter((p) => p !== packageName)
-        : [...prev, packageName]
+      prev.includes(packageName) ? prev.filter((p) => p !== packageName) : [...prev, packageName]
     );
   }, []);
 
@@ -228,9 +337,7 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
     }
     longPressTimerRef.current = window.setTimeout(() => {
       longPressTriggeredRef.current = true;
-      setSelectedPackages((prev) =>
-        prev.includes(packageName) ? prev : [...prev, packageName]
-      );
+      setSelectedPackages((prev) => (prev.includes(packageName) ? prev : [...prev, packageName]));
     }, 420);
   }, []);
 
@@ -263,52 +370,139 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
 
   const handleUninstallSelected = () => {
     if (selectedPackages.length === 0) return;
+
+    const orderedSelected = filteredApps
+      .filter((a) => selectedSet.has(a.packageName))
+      .concat(
+        effectiveApps.filter(
+          (a) =>
+            selectedSet.has(a.packageName) &&
+            !filteredApps.some((f) => f.packageName === a.packageName)
+        )
+      );
+
+    const queueItems: QueueItemState[] = orderedSelected.map((a, idx) => ({
+      packageName: a.packageName,
+      name: a.name,
+      status: idx === 0 ? 'active' : 'pending',
+    }));
+    const targets = queueItems.map((q) => q.packageName);
+
+    setSelectedPackages([]);
+    onSelectionHeaderChange?.(null);
+
     if (!inAndroid) {
-      onShowToast('Uninstalling apps is available inside Android APK');
+      setBatchQueue({
+        active: true,
+        items: queueItems,
+        currentIndex: 0,
+        cancelled: false,
+        mode: 'preview',
+      });
       return;
     }
 
-    const targets = [...selectedPackages];
+    setBatchQueue({
+      active: true,
+      items: queueItems,
+      currentIndex: 0,
+      cancelled: false,
+      mode: 'native',
+    });
+
     if (targets.length === 1 || hasNativeMultiUninstall()) {
       const ok = uninstallInstalledApps(targets);
-      if (ok) {
-        onShowToast(
-          targets.length === 1
-            ? 'Confirm uninstall on device prompt'
-            : `Starting sequential uninstall for ${targets.length} apps`
-        );
-        setSelectedPackages([]);
-      } else {
+      if (!ok) {
+        setBatchQueue(null);
         onShowToast('Unable to start app uninstall');
       }
       return;
     }
 
-    // Fallback sequential queue using single uninstallApp() calls
     const [firstPkg, ...restPkgs] = targets;
     fallbackUninstallQueueRef.current = restPkgs;
     const ok = uninstallInstalledApp(firstPkg);
-    if (ok) {
-      onShowToast(`Starting sequential uninstall for ${targets.length} apps`);
-      setSelectedPackages([]);
-    } else {
+    if (!ok) {
       fallbackUninstallQueueRef.current = [];
+      setBatchQueue(null);
       onShowToast('Unable to start app uninstall');
     }
+  };
+
+  const handleCancelRemainingUninstalls = () => {
+    if (!batchQueue) return;
+    if (batchQueue.mode === 'native') {
+      cancelNativeBatchUninstall();
+      fallbackUninstallQueueRef.current = [];
+    }
+    setBatchQueue((prev) =>
+      prev
+        ? {
+            ...prev,
+            active: false,
+            cancelled: true,
+            items: prev.items.map((it) =>
+              it.status === 'pending' || (prev.mode === 'preview' && it.status === 'active')
+                ? { ...it, status: 'skipped' }
+                : it
+            ),
+          }
+        : null
+    );
+    onShowToast('Cancelled remaining uninstalls');
+  };
+
+  const handlePreviewStepAction = (confirmUninstall: boolean) => {
+    if (!batchQueue || batchQueue.mode !== 'preview') return;
+    const curr = batchQueue.items[batchQueue.currentIndex];
+    if (!curr) {
+      setBatchQueue((prev) => (prev ? { ...prev, active: false } : null));
+      return;
+    }
+    if (confirmUninstall) {
+      setPreviewRemovedPkgs((prev) => {
+        const next = new Set(prev);
+        next.add(curr.packageName);
+        return next;
+      });
+    }
+    const nextIdx = batchQueue.currentIndex + 1;
+    const hasMore = nextIdx < batchQueue.items.length;
+    setBatchQueue((prev) => {
+      if (!prev) return null;
+      const updated = prev.items.map((it, i) => {
+        if (i === prev.currentIndex) {
+          return { ...it, status: confirmUninstall ? ('done' as const) : ('skipped' as const) };
+        }
+        if (hasMore && i === nextIdx) {
+          return { ...it, status: 'active' as const };
+        }
+        return it;
+      });
+      return {
+        ...prev,
+        active: hasMore,
+        currentIndex: hasMore ? nextIdx : prev.currentIndex,
+        items: updated,
+      };
+    });
   };
 
   const singleSelectedApp = useMemo(
     () =>
       selectedPackages.length === 1
-        ? apps.find((a) => a.packageName === selectedPackages[0]) || null
+        ? effectiveApps.find((a) => a.packageName === selectedPackages[0]) || null
         : null,
-    [apps, selectedPackages]
+    [effectiveApps, selectedPackages]
   );
 
-  const selectedBytes = useMemo(() => {
-    const set = new Set(selectedPackages);
-    return apps.filter((a) => set.has(a.packageName)).reduce((acc, a) => acc + (a.size || 0), 0);
-  }, [apps, selectedPackages]);
+  const selectedBytes = useMemo(
+    () =>
+      effectiveApps
+        .filter((a) => selectedSet.has(a.packageName))
+        .reduce((acc, a) => acc + (a.size || 0), 0),
+    [effectiveApps, selectedSet]
+  );
 
   useEffect(() => {
     if (!onSelectionHeaderChange) return;
@@ -323,11 +517,14 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
       allSelected: allFilteredSelected,
       canRangeSelect,
       hasRangeGap,
-      onClear: () => setSelectedPackages([]),
-      onToggleSelectAll: () =>
+      onClear: () => {
+        setSelectedPackages([]);
+      },
+      onToggleSelectAll: () => {
         setSelectedPackages(
           allFilteredSelected ? [] : filteredApps.map((a) => a.packageName)
-        ),
+        );
+      },
       onSelectRange: handleSelectRange,
     });
   }, [
@@ -350,8 +547,7 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
 
   return (
     <div className="max-w-5xl mx-auto pb-24">
-
-      {/* Filter & Search Bar */}
+      {/* Search Bar & Strictly 3 Filter Tabs */}
       <div className="px-4 sm:px-6 py-3 space-y-2.5">
         <div className="relative">
           <Search
@@ -380,15 +576,17 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {[
-              { id: 'all' as const, label: `All (${apps.length})` },
-              { id: 'user' as const, label: `User (${userCount})` },
-              { id: 'system' as const, label: `System (${systemCount})` },
-              { id: 'without_system' as const, label: `Without System (${userCount})` },
+              { id: 'user' as const, label: `User Apps (${userCount})` },
+              { id: 'system' as const, label: `System Apps (${systemCount})` },
+              { id: 'all' as const, label: `All Apps (${effectiveApps.length})` },
             ].map((tab) => (
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setFilterMode(tab.id)}
+                onClick={() => {
+                  setFilterMode(tab.id);
+                  setSelectedPackages([]);
+                }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   filterMode === tab.id
                     ? 'bg-blue-600 text-white'
@@ -403,11 +601,11 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
           {filteredApps.length > 0 && (
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
                 setSelectedPackages(
                   allFilteredSelected ? [] : filteredApps.map((a) => a.packageName)
-                )
-              }
+                );
+              }}
               className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
             >
               {allFilteredSelected ? 'Deselect All' : 'Select All'}
@@ -416,7 +614,7 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
         </div>
       </div>
 
-      {/* App List */}
+      {/* Body */}
       {loading && apps.length === 0 ? (
         <div className="mx-4 sm:mx-6 py-16 text-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
           <div className="w-7 h-7 mx-auto mb-3 rounded-full border-2 border-blue-600 border-t-transparent animate-spin" />
@@ -425,32 +623,25 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
           </p>
         </div>
       ) : filteredApps.length === 0 ? (
-        <div className="mx-4 sm:mx-6 py-14 px-4 text-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-3">
+        <div className="mx-4 sm:mx-6 py-14 px-4 text-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-2.5">
           <Smartphone size={36} className="mx-auto text-slate-300 dark:text-slate-600" />
           <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
             {inAndroid
               ? 'No matching installed apps found'
-              : 'Installed device apps appear in the Android APK'}
+              : 'Installed device apps appear inside the Android APK'}
           </p>
           <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
             {inAndroid
-              ? 'Try clearing your search or switching between All, User, and System apps.'
-              : 'Web browsers cannot read installed Android apps directly. Open APK Files to manage .apk installer files.'}
+              ? 'Try clearing your search or switching between User Apps, System Apps, and All Apps.'
+              : 'Use the APK category from Home to inspect standalone installer packages.'}
           </p>
-          {!inAndroid && (
-            <button
-              type="button"
-              onClick={onOpenApkFiles}
-              className="px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white"
-            >
-              View APK Files
-            </button>
-          )}
         </div>
       ) : viewMode === 'grid' ? (
         <div className="px-4 sm:px-6 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 sm:gap-3">
           {renderedApps.map((app) => {
             const isSelected = selectedSet.has(app.packageName);
+            const versionLabel = app.versionName ? `v${app.versionName}` : 'v1.0';
+            const dateLabel = app.modifiedAt ? formatDateTime(app.modifiedAt) : 'Unknown';
             return (
               <div
                 key={app.packageName}
@@ -460,52 +651,74 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
                 onPointerLeave={cancelLongPress}
                 onPointerCancel={cancelLongPress}
                 onClick={() => handleRowClick(app)}
-                className={`cv-tile relative p-3 rounded-2xl border cursor-pointer select-none flex flex-col items-center text-center gap-2 ${
+                className={`cv-tile relative p-3 rounded-2xl border cursor-pointer select-none flex flex-col gap-2.5 ${
                   isSelected
                     ? 'bg-blue-50/90 dark:bg-blue-950/40 border-blue-500 ring-1 ring-blue-500/40'
                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleSelect(app.packageName);
-                  }}
-                  aria-label={`Select ${app.name}`}
-                  className="absolute top-2 right-2 min-w-[24px] min-h-[24px] flex items-center justify-center"
-                >
-                  {isSelected ? (
-                    <span className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center">
-                      <Check size={12} strokeWidth={3} />
-                    </span>
-                  ) : isSelecting ? (
-                    <span className="w-4 h-4 rounded-full border-2 border-slate-300 dark:border-slate-600" />
-                  ) : null}
-                </button>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {app.iconUrl ? (
+                    <img
+                      src={app.iconUrl}
+                      alt={app.name}
+                      loading="lazy"
+                      decoding="async"
+                      className="w-10 h-10 rounded-xl shrink-0 object-cover bg-slate-100 dark:bg-slate-800"
+                    />
+                  ) : (
+                    <div className="w-10 h-10 rounded-xl shrink-0 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                      <Package size={18} />
+                    </div>
+                  )}
+                  <div className="flex-1 min-w-0 space-y-0.5">
+                    <div className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {app.name}
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums overflow-hidden">
+                      <span className="shrink-0">{versionLabel}</span>
+                      <span className="shrink-0">{formatAppSize(app.size)}</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 dark:text-slate-500 tabular-nums truncate">
+                      {dateLabel}
+                    </div>
+                  </div>
+                </div>
 
-                {app.iconUrl ? (
-                  <img
-                    src={app.iconUrl}
-                    alt={app.name}
-                    loading="lazy"
-                    decoding="async"
-                    className="w-12 h-12 rounded-xl object-cover bg-slate-100 dark:bg-slate-800"
-                  />
-                ) : (
-                  <div className="w-12 h-12 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                    <Package size={24} />
-                  </div>
-                )}
-
-                <div className="w-full min-w-0">
-                  <div className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                    {app.name}
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5 truncate">
-                    {formatBytes(app.size)}
-                    {app.isSystemApp ? ' · System' : ''}
-                  </div>
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  {!isSelecting ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (!launchInstalledApp(app.packageName)) {
+                          setSelectedApp(app);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-950/70"
+                    >
+                      Open
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleSelect(app.packageName);
+                    }}
+                    aria-label={`Select ${app.name}`}
+                    className="min-w-[24px] min-h-[24px] flex items-center justify-center"
+                  >
+                    {isSelected ? (
+                      <span className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center">
+                        <Check size={12} strokeWidth={3} />
+                      </span>
+                    ) : (
+                      <span className="w-4 h-4 rounded-full border-2 border-slate-300 dark:border-slate-600" />
+                    )}
+                  </button>
                 </div>
               </div>
             );
@@ -517,9 +730,13 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
           )}
         </div>
       ) : (
+        /* App Row Layout: Left Icon | 2 Stacked Lines (Name / Version, Size MB/GB, Install Date) | Right Open & Select */
         <div className="divide-y divide-slate-200/70 dark:divide-slate-800/80 bg-white dark:bg-slate-900 sm:mx-6 sm:rounded-2xl sm:border sm:border-slate-200 sm:dark:border-slate-800 overflow-hidden">
           {renderedApps.map((app) => {
             const isSelected = selectedSet.has(app.packageName);
+            const versionLabel = app.versionName ? `v${app.versionName}` : 'v1.0';
+            const sizeLabel = formatAppSize(app.size);
+            const dateLabel = app.modifiedAt ? formatDateTime(app.modifiedAt) : 'Unknown';
             return (
               <div
                 key={app.packageName}
@@ -535,75 +752,71 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
                     : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
                 }`}
               >
+                {/* Left: App Logo/Icon */}
                 {app.iconUrl ? (
                   <img
                     src={app.iconUrl}
                     alt={app.name}
                     loading="lazy"
                     decoding="async"
-                    className="w-11 h-11 rounded-xl shrink-0 object-cover bg-slate-100 dark:bg-slate-800"
+                    className="w-10 h-10 rounded-xl shrink-0 object-cover bg-slate-100 dark:bg-slate-800"
                   />
                 ) : (
-                  <div className="w-11 h-11 rounded-xl shrink-0 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                    <Package size={22} />
+                  <div className="w-10 h-10 rounded-xl shrink-0 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                    <Package size={19} />
                   </div>
                 )}
 
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                      {app.name}
-                    </span>
-                    {app.isSystemApp && (
-                      <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 shrink-0">
-                        System
-                      </span>
-                    )}
+                {/* Beside Icon: Two Stacked Lines */}
+                <div className="flex-1 min-w-0 space-y-1">
+                  {/* Top Line: App Name */}
+                  <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    {app.name}
                   </div>
-                  <div className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                    {app.packageName}
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
-                    {app.versionName ? `v${app.versionName} · ` : ''}
-                    {formatBytes(app.size)}
-                    {viewMode === 'detail' && app.modifiedAt
-                      ? ` · ${formatDateTime(app.modifiedAt)}`
-                      : ''}
+
+                  {/* Bottom Line: Version, Size (MB/GB), and Install/Update Date cleanly separated */}
+                  <div className="flex items-center gap-2.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums min-w-0 overflow-hidden">
+                    <span className="shrink-0 whitespace-nowrap">{versionLabel}</span>
+                    <span className="shrink-0 whitespace-nowrap">{sizeLabel}</span>
+                    <span className="truncate">{dateLabel}</span>
                   </div>
                 </div>
 
-                {!isSelecting && (
+                {/* Right: Compact Open and Select controls */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {!isSelecting && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (!launchInstalledApp(app.packageName)) {
+                          setSelectedApp(app);
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-950/70 shrink-0"
+                    >
+                      Open
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (!launchInstalledApp(app.packageName)) {
-                        setSelectedApp(app);
-                      }
+                      toggleSelect(app.packageName);
                     }}
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-950/70 shrink-0"
+                    aria-label={`Select ${app.name}`}
+                    className="min-w-[30px] min-h-[30px] flex items-center justify-center shrink-0"
                   >
-                    Open
+                    {isSelected ? (
+                      <span className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center">
+                        <Check size={12} strokeWidth={3} />
+                      </span>
+                    ) : (
+                      <span className="w-4 h-4 rounded-full border-2 border-slate-300 dark:border-slate-600 hover:border-blue-500 transition-colors" />
+                    )}
                   </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleSelect(app.packageName);
-                  }}
-                  aria-label={`Select ${app.name}`}
-                  className="min-w-[32px] min-h-[32px] flex items-center justify-center shrink-0"
-                >
-                  {isSelected ? (
-                    <span className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center">
-                      <Check size={12} strokeWidth={3} />
-                    </span>
-                  ) : (
-                    <span className="w-4 h-4 rounded-full border-2 border-slate-300 dark:border-slate-600 hover:border-blue-500 transition-colors" />
-                  )}
-                </button>
+                </div>
               </div>
             );
           })}
@@ -675,6 +888,120 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
         </div>
       )}
 
+      {/* Sequential Batch Uninstall Queue Modal */}
+      {batchQueue && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55">
+          <div
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Sequential Uninstall
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                  {batchQueue.active
+                    ? `Processing app ${Math.min(batchQueue.currentIndex + 1, batchQueue.items.length)} of ${batchQueue.items.length}`
+                    : batchQueue.cancelled
+                      ? 'Remaining uninstalls cancelled'
+                      : 'Uninstall queue finished'}
+                </p>
+              </div>
+              {!batchQueue.active && (
+                <button
+                  type="button"
+                  onClick={() => setBatchQueue(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  aria-label="Close"
+                >
+                  <X size={18} />
+                </button>
+              )}
+            </div>
+
+            <div className="p-4 max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+              {batchQueue.items.map((item, idx) => (
+                <div
+                  key={item.packageName}
+                  className="py-2.5 flex items-center justify-between gap-3 text-xs"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold flex items-center justify-center shrink-0 tabular-nums">
+                      {idx + 1}
+                    </span>
+                    <span className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                      {item.name}
+                    </span>
+                  </div>
+                  <span
+                    className={`font-semibold shrink-0 ${
+                      item.status === 'active'
+                        ? 'text-blue-600 dark:text-blue-400'
+                        : item.status === 'done'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : item.status === 'skipped'
+                            ? 'text-slate-400'
+                            : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {item.status === 'active'
+                      ? 'Uninstalling...'
+                      : item.status === 'done'
+                        ? 'Removed'
+                        : item.status === 'skipped'
+                          ? 'Skipped'
+                          : 'Queued'}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
+              {batchQueue.active && (
+                <button
+                  type="button"
+                  onClick={handleCancelRemainingUninstalls}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                >
+                  Cancel Remaining
+                </button>
+              )}
+
+              {batchQueue.active && batchQueue.mode === 'preview' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handlePreviewStepAction(false)}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    Skip App
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePreviewStepAction(true)}
+                    className="min-h-[38px] px-4 py-1.5 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white"
+                  >
+                    Confirm Uninstall
+                  </button>
+                </>
+              )}
+
+              {!batchQueue.active && (
+                <button
+                  type="button"
+                  onClick={() => setBatchQueue(null)}
+                  className="min-h-[38px] px-5 py-1.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white"
+                >
+                  Done
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* App Action Modal */}
       {selectedApp && (
         <div
@@ -702,8 +1029,8 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
                   <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
                     {selectedApp.name}
                   </div>
-                  <div className="text-[11px] font-mono text-slate-500 truncate">
-                    {selectedApp.packageName}
+                  <div className="text-[11px] text-slate-500 truncate tabular-nums">
+                    v{selectedApp.versionName || '1.0'} · {formatAppSize(selectedApp.size)}
                   </div>
                 </div>
               </div>

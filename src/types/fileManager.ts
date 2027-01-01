@@ -70,8 +70,15 @@ export type ActiveScreen =
   | { type: 'folder'; folderId: string }
   | { type: 'category'; category: CategoryType }
   | { type: 'analyzer'; tool: AnalyzerToolType }
+  | { type: 'windows' }
   | { type: 'settings' }
   | { type: 'about' };
+
+export interface FolderSizeStats {
+  totalBytes: number;
+  fileCount: number;
+  folderCount: number;
+}
 
 export interface TabWindow {
   id: string;

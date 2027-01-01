@@ -39,7 +39,6 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.ag.filemanager.storage.StorageAnalyzer
-import com.ag.filemanager.update.UpdateManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -56,15 +55,27 @@ import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
 
-    private lateinit var updateManager: UpdateManager
     private var webView: WebView? = null
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var lastPermissionState: Boolean = false
     private val navExecutor = Executors.newFixedThreadPool(2)
     private val ioExecutor = Executors.newFixedThreadPool(3)
     private val thumbExecutor = Executors.newFixedThreadPool(2)
+    private val sizeExecutor = Executors.newFixedThreadPool(2)
+
+    private data class FolderSizeCacheEntry(
+        val totalBytes: Long,
+        val fileCount: Int,
+        val folderCount: Int
+    )
+
+    private val folderSizeCache = ConcurrentHashMap<String, FolderSizeCacheEntry>()
     private val pendingUninstallQueue = ArrayDeque<String>()
     private var isUninstallInProgress = false
+    private var uninstallBatchTotal = 0
+    private var uninstallBatchCompleted = 0
+    private var uninstallCurrentPkg = ""
+    @Volatile private var uninstallCancelled = false
     @Volatile private var waitingForInstallResult = false
     @Volatile private var preInstallVersionCode = 0L
     @Volatile private var cancelUpdateDownloadRequested = false
@@ -73,7 +84,6 @@ class MainActivity : Activity() {
         private const val REQ_INSTALL_PACKAGES = 1001
         private const val REQ_WRITE_STORAGE = 1002
         private const val REQ_MANAGE_STORAGE = 1003
-        private const val REQ_MEDIA_PERMISSIONS = 1004
         private const val REQ_FILE_CHOOSER = 1005
         private const val REQ_UNINSTALL_APP = 1006
         private const val REMOTE_MANIFEST_URL =
@@ -83,18 +93,6 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         actionBar?.title = getString(R.string.app_name)
-
-        updateManager = UpdateManager(
-            activity = this,
-            manifestUrl = REMOTE_MANIFEST_URL,
-            onRequestInstallPermission = { intent ->
-                @Suppress("DEPRECATION")
-                startActivityForResult(intent, REQ_INSTALL_PACKAGES)
-            },
-            onRequestStoragePermission = {
-                requestMediaStoragePermissions()
-            }
-        )
 
         lastPermissionState = isStoragePermissionGranted()
         if (!lastPermissionState) {
@@ -148,6 +146,7 @@ class MainActivity : Activity() {
         navExecutor.shutdownNow()
         ioExecutor.shutdownNow()
         thumbExecutor.shutdownNow()
+        sizeExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -273,7 +272,6 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
             REQ_INSTALL_PACKAGES -> {
-                updateManager.resumePendingInstallIfGranted()
                 val canInstall = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     packageManager.canRequestPackageInstalls()
                 } else {
@@ -296,18 +294,84 @@ class MainActivity : Activity() {
             }
             REQ_UNINSTALL_APP -> {
                 isUninstallInProgress = false
+                val prevPkg = uninstallCurrentPkg
+                uninstallCurrentPkg = ""
+                if (prevPkg.isNotBlank()) {
+                    uninstallBatchCompleted++
+                }
+                val wasRemoved = prevPkg.isNotBlank() && !isPackageInstalled(prevPkg)
                 dispatchWebEvent("android_apps_changed", JSONObject())
-                launchNextUninstall()
+                if (uninstallCancelled || pendingUninstallQueue.isEmpty()) {
+                    pendingUninstallQueue.clear()
+                    emitUninstallQueueState(
+                        active = false,
+                        lastPackage = prevPkg,
+                        lastUninstalled = wasRemoved
+                    )
+                } else {
+                    emitUninstallQueueState(
+                        active = true,
+                        lastPackage = prevPkg,
+                        lastUninstalled = wasRemoved
+                    )
+                    launchNextUninstall()
+                }
             }
         }
+    }
+
+    private fun isPackageInstalled(pkgName: String): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(pkgName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(pkgName, 0)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun emitUninstallQueueState(
+        active: Boolean,
+        lastPackage: String = "",
+        lastUninstalled: Boolean = false
+    ) {
+        dispatchWebEvent("android_uninstall_queue_state", JSONObject().apply {
+            put("active", active)
+            put("currentPackage", uninstallCurrentPkg)
+            put("completed", uninstallBatchCompleted)
+            put("total", uninstallBatchTotal)
+            put("remaining", pendingUninstallQueue.size)
+            put("cancelled", uninstallCancelled)
+            if (lastPackage.isNotBlank()) {
+                put("lastPackage", lastPackage)
+                put("lastUninstalled", lastUninstalled)
+            }
+        })
     }
 
     private fun launchNextUninstall() {
         runOnUiThread {
             if (isUninstallInProgress) return@runOnUiThread
-            val nextPkg = pendingUninstallQueue.pollFirst() ?: return@runOnUiThread
+            if (uninstallCancelled) {
+                pendingUninstallQueue.clear()
+                uninstallCurrentPkg = ""
+                emitUninstallQueueState(active = false)
+                return@runOnUiThread
+            }
+            val nextPkg = pendingUninstallQueue.pollFirst()
+            if (nextPkg == null) {
+                uninstallCurrentPkg = ""
+                emitUninstallQueueState(active = false)
+                return@runOnUiThread
+            }
             try {
+                uninstallCurrentPkg = nextPkg
                 isUninstallInProgress = true
+                emitUninstallQueueState(active = true)
                 val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$nextPkg")).apply {
                     putExtra(Intent.EXTRA_RETURN_RESULT, true)
                 }
@@ -315,6 +379,10 @@ class MainActivity : Activity() {
                 startActivityForResult(intent, REQ_UNINSTALL_APP)
             } catch (_: Exception) {
                 isUninstallInProgress = false
+                uninstallBatchCompleted++
+                val failedPkg = uninstallCurrentPkg
+                uninstallCurrentPkg = ""
+                emitUninstallQueueState(active = true, lastPackage = failedPkg, lastUninstalled = false)
                 launchNextUninstall()
             }
         }
@@ -328,9 +396,6 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
         lastPermissionState = granted || isStoragePermissionGranted()
-        if (requestCode == REQ_WRITE_STORAGE) {
-            updateManager.onStoragePermissionResult(granted)
-        }
         notifyWebPermissionResult(lastPermissionState)
     }
 
@@ -346,10 +411,6 @@ class MainActivity : Activity() {
             @Suppress("DEPRECATION")
             super.onBackPressed()
         }
-    }
-
-    fun onCheckUpdateClicked() {
-        updateManager.checkForUpdate()
     }
 
     inner class AndroidBridge {
@@ -876,6 +937,7 @@ class MainActivity : Activity() {
                     }
                 }
                 if (deletedPaths.isNotEmpty()) {
+                    invalidateFolderCachePaths(deletedPaths)
                     notifyMediaScanner(deletedPaths)
                 }
                 allOk
@@ -1018,6 +1080,10 @@ class MainActivity : Activity() {
             runOnUiThread {
                 pendingUninstallQueue.clear()
                 isUninstallInProgress = false
+                uninstallCancelled = false
+                uninstallBatchTotal = 1
+                uninstallBatchCompleted = 0
+                uninstallCurrentPkg = ""
                 pendingUninstallQueue.addLast(packageName)
                 launchNextUninstall()
             }
@@ -1039,6 +1105,10 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     pendingUninstallQueue.clear()
                     isUninstallInProgress = false
+                    uninstallCancelled = false
+                    uninstallBatchTotal = list.size
+                    uninstallBatchCompleted = 0
+                    uninstallCurrentPkg = ""
                     for (pkg in list) {
                         pendingUninstallQueue.addLast(pkg)
                     }
@@ -1047,6 +1117,15 @@ class MainActivity : Activity() {
                 true
             } catch (_: Exception) {
                 false
+            }
+        }
+
+        @JavascriptInterface
+        fun cancelBatchUninstall() {
+            runOnUiThread {
+                uninstallCancelled = true
+                pendingUninstallQueue.clear()
+                emitUninstallQueueState(active = false)
             }
         }
 
@@ -1094,6 +1173,178 @@ class MainActivity : Activity() {
                     put("fileCount", fileCount)
                     put("folderCount", folderCount)
                 })
+            }
+        }
+
+        private fun invalidateFolderCachePaths(paths: Collection<String>) {
+            if (paths.isEmpty()) {
+                folderSizeCache.clear()
+                return
+            }
+            for (rawPath in paths) {
+                if (rawPath.isBlank()) continue
+                val f = File(rawPath)
+                val canon = try {
+                    f.canonicalPath
+                } catch (_: Exception) {
+                    f.absolutePath
+                }
+                folderSizeCache.remove(canon)
+                val prefix = if (canon.endsWith("/")) canon else "$canon/"
+                val keysToRemove = folderSizeCache.keys.filter { it == canon || it.startsWith(prefix) }
+                for (k in keysToRemove) {
+                    folderSizeCache.remove(k)
+                }
+                var ancestor: File? = f.parentFile
+                var guard = 0
+                while (ancestor != null && guard < 24) {
+                    val ancCanon = try {
+                        ancestor.canonicalPath
+                    } catch (_: Exception) {
+                        ancestor.absolutePath
+                    }
+                    folderSizeCache.remove(ancCanon)
+                    if (ancCanon == "/storage" || ancCanon == "/") break
+                    ancestor = ancestor.parentFile
+                    guard++
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun invalidateFolderSizeCache(pathsJson: String?) {
+            if (pathsJson.isNullOrBlank()) {
+                folderSizeCache.clear()
+                return
+            }
+            try {
+                val arr = JSONArray(pathsJson)
+                if (arr.length() == 0) {
+                    folderSizeCache.clear()
+                    return
+                }
+                val paths = ArrayList<String>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val p = arr.optString(i, "")
+                    if (p.isNotBlank()) paths.add(p)
+                }
+                invalidateFolderCachePaths(paths)
+            } catch (_: Exception) {
+                folderSizeCache.clear()
+            }
+        }
+
+        private fun computeFolderEntryStats(dir: File): FolderSizeCacheEntry {
+            if (!dir.exists() || !dir.isDirectory || !dir.canRead()) {
+                return FolderSizeCacheEntry(0L, 0, 0)
+            }
+            var totalBytes = 0L
+            var fileCount = 0
+            var folderCount = 0
+            val visited = HashSet<String>()
+            val stack = ArrayDeque<File>()
+            stack.addLast(dir)
+            while (stack.isNotEmpty()) {
+                val curr = stack.removeLast()
+                val canon = try {
+                    curr.canonicalPath
+                } catch (_: Exception) {
+                    curr.absolutePath
+                }
+                if (!visited.add(canon)) continue
+                val children = curr.listFiles() ?: continue
+                for (child in children) {
+                    if (child.isDirectory) {
+                        folderCount++
+                        stack.addLast(child)
+                    } else if (child.isFile) {
+                        fileCount++
+                        totalBytes += child.length()
+                    }
+                }
+            }
+            return FolderSizeCacheEntry(totalBytes, fileCount, folderCount)
+        }
+
+        @JavascriptInterface
+        fun calculateFolderSizesAsync(requestId: String, pathsJson: String) {
+            sizeExecutor.execute {
+                val requestedPaths = ArrayList<String>()
+                try {
+                    val arr = JSONArray(pathsJson)
+                    for (i in 0 until arr.length()) {
+                        val p = arr.optString(i, "").trim()
+                        if (p.isNotBlank()) requestedPaths.add(p)
+                    }
+                } catch (_: Exception) {
+                }
+
+                if (requestedPaths.isEmpty()) {
+                    dispatchWebEvent("android_folder_sizes_result", JSONObject().apply {
+                        put("requestId", requestId)
+                        put("results", JSONArray())
+                        put("done", true)
+                    })
+                    return@execute
+                }
+
+                val cachedResults = JSONArray()
+                val toCompute = ArrayList<Pair<String, File>>()
+                for (rawPath in requestedPaths) {
+                    val dir = File(rawPath)
+                    val canon = try {
+                        dir.canonicalPath
+                    } catch (_: Exception) {
+                        dir.absolutePath
+                    }
+                    val hit = folderSizeCache[canon]
+                    if (hit != null) {
+                        cachedResults.put(JSONObject().apply {
+                            put("path", rawPath)
+                            put("totalBytes", hit.totalBytes)
+                            put("fileCount", hit.fileCount)
+                            put("folderCount", hit.folderCount)
+                        })
+                    } else {
+                        toCompute.add(rawPath to dir)
+                    }
+                }
+
+                if (cachedResults.length() > 0) {
+                    dispatchWebEvent("android_folder_sizes_result", JSONObject().apply {
+                        put("requestId", requestId)
+                        put("results", cachedResults)
+                        put("done", toCompute.isEmpty())
+                    })
+                }
+                if (toCompute.isEmpty()) return@execute
+
+                var chunk = JSONArray()
+                for (idx in toCompute.indices) {
+                    val (rawPath, dir) = toCompute[idx]
+                    val canon = try {
+                        dir.canonicalPath
+                    } catch (_: Exception) {
+                        dir.absolutePath
+                    }
+                    val entry = computeFolderEntryStats(dir)
+                    folderSizeCache[canon] = entry
+                    chunk.put(JSONObject().apply {
+                        put("path", rawPath)
+                        put("totalBytes", entry.totalBytes)
+                        put("fileCount", entry.fileCount)
+                        put("folderCount", entry.folderCount)
+                    })
+                    val isLast = idx == toCompute.lastIndex
+                    if (chunk.length() >= 4 || (entry.fileCount + entry.folderCount) >= 400 || isLast) {
+                        dispatchWebEvent("android_folder_sizes_result", JSONObject().apply {
+                            put("requestId", requestId)
+                            put("results", chunk)
+                            put("done", isLast)
+                        })
+                        chunk = JSONArray()
+                    }
+                }
             }
         }
 
@@ -1157,7 +1408,9 @@ class MainActivity : Activity() {
                 val safeName = File(name).name
                 if (safeName.isBlank()) return false
                 val target = File(parentPath, safeName)
-                target.exists() || target.mkdirs()
+                val ok = target.exists() || target.mkdirs()
+                if (ok) invalidateFolderCachePaths(listOf(target.absolutePath, parentPath))
+                ok
             } catch (_: Exception) {
                 false
             }
@@ -1170,6 +1423,7 @@ class MainActivity : Activity() {
                 if (safeName.isBlank()) return false
                 val target = File(parentPath, safeName)
                 target.writeText(content)
+                invalidateFolderCachePaths(listOf(target.absolutePath, parentPath))
                 true
             } catch (_: Exception) {
                 false
@@ -1219,6 +1473,7 @@ class MainActivity : Activity() {
             return try {
                 val file = File(path)
                 file.writeText(content)
+                invalidateFolderCachePaths(listOf(file.absolutePath))
                 true
             } catch (_: Exception) {
                 false
@@ -1232,7 +1487,14 @@ class MainActivity : Activity() {
                 val safeName = File(newName).name
                 if (!src.exists() || safeName.isBlank()) return false
                 val dest = File(src.parentFile, safeName)
-                src.renameTo(dest)
+                if (src.absolutePath != dest.absolutePath && dest.exists()) {
+                    return false
+                }
+                val ok = src.renameTo(dest)
+                if (ok) {
+                    invalidateFolderCachePaths(listOf(src.absolutePath, dest.absolutePath))
+                }
+                ok
             } catch (_: Exception) {
                 false
             }
@@ -1341,6 +1603,7 @@ class MainActivity : Activity() {
                     }
                 }
 
+                invalidateFolderCachePaths(scannedPaths)
                 notifyMediaScanner(scannedPaths)
                 result.toString()
             } catch (_: Exception) {
@@ -1448,6 +1711,7 @@ class MainActivity : Activity() {
                     }
                 }
 
+                invalidateFolderCachePaths(scannedPaths)
                 notifyMediaScanner(scannedPaths)
                 result.toString()
             } catch (_: Exception) {
@@ -1475,6 +1739,7 @@ class MainActivity : Activity() {
                     child.deleteRecursively()
                 }
                 getTrashRootDir()
+                folderSizeCache.clear()
                 notifyMediaScanner(removedPaths)
                 true
             } catch (_: Exception) {
@@ -1527,6 +1792,7 @@ class MainActivity : Activity() {
                         }
                     }
                 }
+                invalidateFolderCachePaths(scannedPaths)
                 notifyMediaScanner(scannedPaths)
                 allOk
             } catch (_: Exception) {
@@ -1567,6 +1833,7 @@ class MainActivity : Activity() {
                         }
                     }
                 }
+                invalidateFolderCachePaths(scannedPaths)
                 notifyMediaScanner(scannedPaths)
                 allOk
             } catch (_: Exception) {

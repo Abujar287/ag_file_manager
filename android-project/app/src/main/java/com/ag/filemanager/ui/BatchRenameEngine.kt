@@ -3,23 +3,21 @@ package com.ag.filemanager.ui
 import java.io.File
 
 enum class BatchRenameMode {
-    NEW_NAME_NUMBER,
-    PREFIX_ORIGINAL
+    NAME_AND_TYPE,
+    TYPE_ONLY
 }
 
 object BatchRenameEngine {
     /**
-     * Generates new filenames supporting:
-     * Mode 1: New Name + Number (e.g., Photo_1.jpg, Photo_2.jpg)
-     * Mode 2: Prefix + Original Name (e.g., Trip_IMG_001.jpg)
-     * Plus optional Extension Editor override.
+     * Generates renamed target paths supporting:
+     * - NAME_AND_TYPE: Custom base name/prefix + sequential number (e.g., a1.pdf, a2.pdf) + extension
+     * - TYPE_ONLY: Preserves original base name and updates only extension (e.g., photo.jpg -> photo.png)
      */
     fun computeRenamedTargets(
         files: List<File>,
         mode: BatchRenameMode,
         newNameInput: String,
         startNumber: Int,
-        prefixInput: String,
         newExtension: String?
     ): List<Pair<File, File>> {
         val cleanExt = newExtension?.trim()?.trimStart('.')?.takeIf { it.isNotEmpty() }
@@ -30,12 +28,16 @@ object BatchRenameEngine {
             val targetExt = if (file.isDirectory) "" else (cleanExt ?: originalExt)
 
             val baseName = when (mode) {
-                BatchRenameMode.NEW_NAME_NUMBER -> {
-                    val base = newNameInput.trim().ifEmpty { "File" }
-                    "${base}_${startNumber + index}"
+                BatchRenameMode.NAME_AND_TYPE -> {
+                    val base = newNameInput.trim().ifEmpty { "Item" }
+                    if (files.size == 1 && startNumber <= 0) {
+                        base
+                    } else {
+                        "${base}${startNumber + index}"
+                    }
                 }
-                BatchRenameMode.PREFIX_ORIGINAL -> {
-                    "${prefixInput.trim()}$originalName"
+                BatchRenameMode.TYPE_ONLY -> {
+                    originalName
                 }
             }
 
