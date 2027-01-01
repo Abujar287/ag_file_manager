@@ -573,44 +573,28 @@ export const InstalledAppsView: React.FC<InstalledAppsViewProps> = memo(({
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {[
-              { id: 'user' as const, label: `User Apps (${userCount})` },
-              { id: 'system' as const, label: `System Apps (${systemCount})` },
-              { id: 'all' as const, label: `All Apps (${effectiveApps.length})` },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setFilterMode(tab.id);
-                  setSelectedPackages([]);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  filterMode === tab.id
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          {filteredApps.length > 0 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {[
+            { id: 'user' as const, label: `User Apps (${userCount})` },
+            { id: 'system' as const, label: `System Apps (${systemCount})` },
+            { id: 'all' as const, label: `All Apps (${effectiveApps.length})` },
+          ].map((tab) => (
             <button
+              key={tab.id}
               type="button"
               onClick={() => {
-                setSelectedPackages(
-                  allFilteredSelected ? [] : filteredApps.map((a) => a.packageName)
-                );
+                setFilterMode(tab.id);
+                setSelectedPackages([]);
               }}
-              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
+              className={`px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                filterMode === tab.id
+                  ? 'bg-blue-600 text-white'
+                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+              }`}
             >
-              {allFilteredSelected ? 'Deselect All' : 'Select All'}
+              {tab.label}
             </button>
-          )}
+          ))}
         </div>
       </div>
 
