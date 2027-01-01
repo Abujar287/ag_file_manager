@@ -238,6 +238,8 @@ export default function App() {
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [detectedUpdateManifest, setDetectedUpdateManifest] = useState<RemoteUpdateManifest | null>(null);
   const [selectionHeader, setSelectionHeader] = useState<SelectionHeaderState | null>(null);
+  const selectionHeaderRef = useRef<SelectionHeaderState | null>(null);
+  selectionHeaderRef.current = selectionHeader;
   const [selectionResetToken, setSelectionResetToken] = useState(0);
   const [nativeFolderSizes, setNativeFolderSizes] = useState<Record<string, FolderSizeStats>>({});
   const [viewSortModalOpen, setViewSortModalOpen] = useState(false);
@@ -281,6 +283,7 @@ export default function App() {
   }, []);
 
   const clearSelectionImmediately = useCallback(() => {
+    selectionHeaderRef.current = null;
     setSelectionHeader(null);
     setSelectionResetToken((n) => n + 1);
   }, []);
@@ -1049,6 +1052,13 @@ export default function App() {
       setDrawerOpen(false);
       return;
     }
+    const activeSelection = selectionHeaderRef.current || selectionHeader;
+    if (activeSelection && activeSelection.selectedCount > 0) {
+      selectionHeaderRef.current = null;
+      activeSelection.onClear();
+      clearSelectionImmediately();
+      return;
+    }
     if (searchOpen) {
       setSearchOpen(false);
       setSearchQuery('');
@@ -1108,15 +1118,18 @@ export default function App() {
     setExitConfirmOpen(true);
   };
 
+  const handleBackActionRef = useRef(handleBackAction);
+  handleBackActionRef.current = handleBackAction;
+
   // Wire to Android native onBackPressed via window.handleSystemBackButton
   useEffect(() => {
     window.handleSystemBackButton = () => {
-      handleBackAction();
+      handleBackActionRef.current();
     };
     return () => {
       delete window.handleSystemBackButton;
     };
-  });
+  }, []);
 
   // Wire to browser back button (popstate)
   useEffect(() => {
@@ -1125,12 +1138,12 @@ export default function App() {
 
     const onPopState = () => {
       window.history.pushState({ screen: 'active' }, '');
-      handleBackAction();
+      handleBackActionRef.current();
     };
 
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  });
+  }, []);
 
   const handleRequestStoragePermission = async () => {
     await requestStoragePermission();
@@ -2420,9 +2433,6 @@ export default function App() {
     syncScreenSideEffects,
     resetLeftDrawerDragStyles,
   ]);
-
-  const handleBackActionRef = useRef(handleBackAction);
-  handleBackActionRef.current = handleBackAction;
 
   const handleOpenFolderMemo = useCallback(
     (folderId: string) => navigateInActiveTab({ type: 'folder', folderId }),
