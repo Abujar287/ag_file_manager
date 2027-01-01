@@ -66,6 +66,7 @@ export interface AndroidBridgeInterface {
   checkApkInstallCompatibility?: (localPath: string) => string;
   uninstallSelf?: () => boolean;
   installApk?: (localPath: string) => boolean;
+  relaunchApp?: () => void;
   exitApp?: () => void;
   openFile?: (path: string, mimeType: string) => boolean;
   openUrlInBrowser?: (url: string) => boolean;
@@ -80,6 +81,7 @@ export interface AndroidBridgeInterface {
   getMediaThumbnailAsync?: (requestId: string, path: string) => void;
   fetchLatestUpdateManifestAsync?: (requestId: string) => void;
   downloadUpdateApkAsync?: (requestId: string, urlsJson: string, fileName: string) => void;
+  cancelUpdateDownload?: () => void;
 }
 
 declare global {
@@ -485,6 +487,13 @@ export interface NativeUpdateManifest {
   versionCode: number;
   versionName: string;
   apkUrl: string;
+  apkSizeBytes?: number;
+  sha256?: string;
+  releaseNotes?: string;
+  mandatory?: boolean;
+  publishedAt?: string;
+  commitSha?: string;
+  hasExplicitVersionCode?: boolean;
 }
 
 export interface NativeUpdateManifestResult {
@@ -534,6 +543,14 @@ export function fetchNativeUpdateManifestDetailed(
             versionCode: m.versionCode,
             versionName: m.versionName,
             apkUrl: m.apkUrl || '',
+            apkSizeBytes: typeof m.apkSizeBytes === 'number' ? m.apkSizeBytes : undefined,
+            sha256: typeof m.sha256 === 'string' ? m.sha256 : undefined,
+            releaseNotes: typeof m.releaseNotes === 'string' ? m.releaseNotes : undefined,
+            mandatory: Boolean(m.mandatory),
+            publishedAt: typeof m.publishedAt === 'string' ? m.publishedAt : undefined,
+            commitSha: typeof m.commitSha === 'string' ? m.commitSha : undefined,
+            hasExplicitVersionCode:
+              typeof m.hasExplicitVersionCode === 'boolean' ? m.hasExplicitVersionCode : undefined,
           },
         });
       } else {

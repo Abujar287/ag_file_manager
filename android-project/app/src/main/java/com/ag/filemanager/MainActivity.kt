@@ -65,6 +65,9 @@ class MainActivity : Activity() {
     private val thumbExecutor = Executors.newFixedThreadPool(2)
     private val pendingUninstallQueue = ArrayDeque<String>()
     private var isUninstallInProgress = false
+    @Volatile private var waitingForInstallResult = false
+    @Volatile private var preInstallVersionCode = 0L
+    @Volatile private var cancelUpdateDownloadRequested = false
 
     companion object {
         private const val REQ_INSTALL_PACKAGES = 1001
@@ -107,6 +110,37 @@ class MainActivity : Activity() {
         if (grantedNow != lastPermissionState) {
             lastPermissionState = grantedNow
             notifyWebPermissionResult(grantedNow)
+        }
+        if (waitingForInstallResult) {
+            waitingForInstallResult = false
+            val (currentCode, currentName) = getInstalledPackageVersion()
+            val upgraded = currentCode > preInstallVersionCode
+            dispatchWebEvent("android_install_resume_result", JSONObject().apply {
+                put("upgraded", upgraded)
+                put("versionCode", currentCode)
+                put("versionName", currentName)
+            })
+        }
+    }
+
+    private fun getInstalledPackageVersion(): Pair<Long, String> {
+        return try {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(packageName, 0)
+            }
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            val name = info.versionName ?: BuildConfig.VERSION_NAME
+            code to name
+        } catch (_: Exception) {
+            BuildConfig.VERSION_CODE.toLong() to BuildConfig.VERSION_NAME
         }
     }
 
@@ -1991,7 +2025,13 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun cancelUpdateDownload() {
+            cancelUpdateDownloadRequested = true
+        }
+
+        @JavascriptInterface
         fun downloadUpdateApkAsync(requestId: String, urlsJson: String, fileName: String) {
+            cancelUpdateDownloadRequested = false
             ioExecutor.execute {
                 fun emitProgress(
                     status: String,
@@ -2111,6 +2151,9 @@ class MainActivity : Activity() {
                             outputStream.use { out ->
                                 val buf = ByteArray(16 * 1024)
                                 while (true) {
+                                    if (cancelUpdateDownloadRequested) {
+                                        break
+                                    }
                                     val read = input.read(buf)
                                     if (read == -1) break
                                     out.write(buf, 0, read)
@@ -2123,6 +2166,14 @@ class MainActivity : Activity() {
                                 }
                                 out.flush()
                             }
+                        }
+
+                        if (cancelUpdateDownloadRequested) {
+                            try {
+                                destFile.delete()
+                            } catch (_: Exception) {
+                            }
+                            return@execute
                         }
 
                         if (!isValidApkFile(destFile, requireSelfPackage = true)) {
@@ -2180,8 +2231,13 @@ class MainActivity : Activity() {
             ioExecutor.execute {
                 val lock = Any()
                 var bestCode = -1
+                var bestHasExplicitCode = false
                 var bestName = ""
                 var bestUrl = ""
+                var bestBody = ""
+                var bestSize = 0L
+                var bestPublishedAt = ""
+                var bestCommitSha = ""
                 var sawNotFoundOrPrivate = false
                 var lastHttpStatus = 0
 
@@ -2197,8 +2253,17 @@ class MainActivity : Activity() {
                     return 0
                 }
 
-                fun considerCandidate(code: Int, name: String, url: String) {
-                    if (name.isBlank() || code <= 0 || url.isBlank()) return
+                fun considerCandidate(
+                    code: Int,
+                    name: String,
+                    url: String,
+                    hasExplicitCode: Boolean,
+                    body: String = "",
+                    sizeBytes: Long = 0L,
+                    publishedAt: String = "",
+                    commitSha: String = ""
+                ) {
+                    if (name.isBlank() || url.isBlank()) return
                     val (urlCode, verifiedUrl) = resolveApkDownloadUrlWithStatus(url)
                     if (urlCode == 404 || urlCode == 401 || urlCode == 403) {
                         synchronized(lock) {
@@ -2210,11 +2275,26 @@ class MainActivity : Activity() {
                     if (verifiedUrl == null) return
                     synchronized(lock) {
                         val verCmp = compareVer(name, bestName)
-                        val better = bestCode < 0 || verCmp > 0 || (verCmp == 0 && code > bestCode)
+                        val better = bestName.isBlank() ||
+                            verCmp > 0 ||
+                            (verCmp == 0 && (
+                                (hasExplicitCode && !bestHasExplicitCode) ||
+                                (hasExplicitCode && bestHasExplicitCode && code > bestCode)
+                            ))
                         if (better) {
-                            bestCode = code
+                            bestCode = if (hasExplicitCode) code else 0
+                            bestHasExplicitCode = hasExplicitCode
                             bestName = name
                             bestUrl = verifiedUrl
+                            if (body.isNotBlank()) bestBody = body
+                            if (sizeBytes > 0L) bestSize = sizeBytes
+                            if (publishedAt.isNotBlank()) bestPublishedAt = publishedAt
+                            if (commitSha.isNotBlank()) bestCommitSha = commitSha
+                        } else if (verCmp == 0) {
+                            if (bestBody.isBlank() && body.isNotBlank()) bestBody = body
+                            if (bestSize <= 0L && sizeBytes > 0L) bestSize = sizeBytes
+                            if (bestPublishedAt.isBlank() && publishedAt.isNotBlank()) bestPublishedAt = publishedAt
+                            if (bestCommitSha.isBlank() && commitSha.isNotBlank()) bestCommitSha = commitSha
                         }
                     }
                 }
@@ -2269,7 +2349,16 @@ class MainActivity : Activity() {
                                 val apkUrl = json.optString("apkUrl", "").ifBlank {
                                     "https://github.com/Abujar287/ag_file_manager/releases/download/v$vName/AG_File_Manager_v$vName.apk"
                                 }
-                                considerCandidate(vCode, vName, apkUrl)
+                                considerCandidate(
+                                    code = vCode,
+                                    name = vName,
+                                    url = apkUrl,
+                                    hasExplicitCode = vCode > 0,
+                                    body = json.optString("releaseNotes", json.optString("release_notes", "")),
+                                    sizeBytes = json.optLong("apkSizeBytes", json.optLong("apk_size", 0L)),
+                                    publishedAt = json.optString("publishedAt", json.optString("published_at", "")),
+                                    commitSha = json.optString("commitSha", json.optString("commit_sha", ""))
+                                )
                             }
                         } catch (_: Exception) {
                         } finally {
@@ -2299,19 +2388,31 @@ class MainActivity : Activity() {
                                 if (relVer.isBlank()) continue
                                 val assets = rel.optJSONArray("assets") ?: continue
                                 var apkAssetUrl = ""
+                                var apkAssetSize = 0L
                                 for (i in 0 until assets.length()) {
                                     val asset = assets.optJSONObject(i) ?: continue
                                     val aName = asset.optString("name", "")
                                     if (aName.endsWith(".apk", ignoreCase = true)) {
                                         apkAssetUrl = asset.optString("browser_download_url", "").trim()
+                                        apkAssetSize = asset.optLong("size", 0L)
                                         if (apkAssetUrl.isNotBlank()) break
                                     }
                                 }
                                 if (apkAssetUrl.isBlank()) continue
-                                val syntheticCode = synchronized(lock) {
-                                    maxOf(BuildConfig.VERSION_CODE + 1, if (bestCode > 0) bestCode + 1 else 1)
-                                }
-                                considerCandidate(syntheticCode, relVer, apkAssetUrl)
+                                val bodyText = rel.optString("body", "")
+                                val buildMatch = Regex("(?:build|version[_\\s-]?code)\\s*[:=#]?\\s*(\\d{1,9})", RegexOption.IGNORE_CASE)
+                                    .find(bodyText)
+                                val parsedCode = buildMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+                                considerCandidate(
+                                    code = parsedCode ?: 0,
+                                    name = relVer,
+                                    url = apkAssetUrl,
+                                    hasExplicitCode = parsedCode != null && parsedCode > 0,
+                                    body = bodyText,
+                                    sizeBytes = apkAssetSize,
+                                    publishedAt = rel.optString("published_at", ""),
+                                    commitSha = rel.optString("target_commitish", "")
+                                )
                                 break
                             }
                         }
@@ -2327,13 +2428,22 @@ class MainActivity : Activity() {
                 }
 
                 val payload = synchronized(lock) {
+                    android.util.Log.i(
+                        "UpdateCheck",
+                        "Installed=${BuildConfig.VERSION_NAME} (code=${BuildConfig.VERSION_CODE}) vs Remote=${bestName.ifBlank { "none" }} (code=$bestCode, explicit=$bestHasExplicitCode)"
+                    )
                     JSONObject().apply {
                         put("requestId", requestId)
-                        if (bestCode > 0 && bestName.isNotBlank()) {
+                        if (bestName.isNotBlank()) {
                             put("manifest", JSONObject().apply {
-                                put("versionCode", bestCode)
+                                put("versionCode", if (bestHasExplicitCode) bestCode else 0)
                                 put("versionName", bestName)
                                 put("apkUrl", bestUrl)
+                                put("hasExplicitVersionCode", bestHasExplicitCode)
+                                if (bestBody.isNotBlank()) put("releaseNotes", bestBody)
+                                if (bestSize > 0L) put("apkSizeBytes", bestSize)
+                                if (bestPublishedAt.isNotBlank()) put("publishedAt", bestPublishedAt)
+                                if (bestCommitSha.isNotBlank()) put("commitSha", bestCommitSha)
                             })
                         } else if (sawNotFoundOrPrivate) {
                             put("errorCode", "repo_private_or_not_found")
@@ -2386,6 +2496,9 @@ class MainActivity : Activity() {
                     return false
                 }
 
+                preInstallVersionCode = getInstalledPackageVersion().first
+                waitingForInstallResult = true
+
                 val installIntent = Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(uri, "application/vnd.android.package-archive")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -2395,11 +2508,36 @@ class MainActivity : Activity() {
                     try {
                         startActivity(installIntent)
                     } catch (_: Exception) {
+                        waitingForInstallResult = false
+                        val (currentCode, currentName) = getInstalledPackageVersion()
+                        dispatchWebEvent("android_install_resume_result", JSONObject().apply {
+                            put("upgraded", false)
+                            put("launchFailed", true)
+                            put("versionCode", currentCode)
+                            put("versionName", currentName)
+                        })
                     }
                 }
                 true
             } catch (_: Exception) {
+                waitingForInstallResult = false
                 false
+            }
+        }
+
+        @JavascriptInterface
+        fun relaunchApp() {
+            runOnUiThread {
+                try {
+                    val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    }
+                    if (launchIntent != null) {
+                        startActivity(launchIntent)
+                        finish()
+                    }
+                } catch (_: Exception) {
+                }
             }
         }
 

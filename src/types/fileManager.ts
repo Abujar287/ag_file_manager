@@ -104,3 +104,15 @@ export interface AppSettings {
   currentVersionCode: number;
   currentVersionName: string;
 }
+
+export interface SelectionHeaderState {
+  selectedCount: number;
+  totalCount: number;
+  totalBytes: number;
+  allSelected: boolean;
+  canRangeSelect: boolean;
+  hasRangeGap: boolean;
+  onClear: () => void;
+  onToggleSelectAll: () => void;
+  onSelectRange: () => void;
+}

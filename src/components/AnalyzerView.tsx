@@ -12,10 +12,9 @@ import {
   Scissors,
   Share2,
   Trash2,
-  X,
   Zap,
 } from 'lucide-react';
-import { AnalyzerToolType, FileNode, SortBy, SortOrder } from '../types/fileManager';
+import { AnalyzerToolType, FileNode, SelectionHeaderState, SortBy, SortOrder } from '../types/fileManager';
 import { computeMultiSelectionStats, formatBytes, formatDateTime, sortFileNodes } from '../utils/formatters';
 import { FileIcon } from './FileIcon';
 
@@ -41,6 +40,7 @@ interface AnalyzerViewProps {
   onShowProperties: (nodes: FileNode[]) => void;
   onCleanEmptyFolders: (ids: string[]) => void;
   onClearAppCache: (ids: string[]) => void;
+  onSelectionHeaderChange?: (state: SelectionHeaderState | null) => void;
 }
 
 export const ANALYZER_TABS: { id: AnalyzerToolType; label: string }[] = [
@@ -182,6 +182,7 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
   onShowProperties,
   onCleanEmptyFolders,
   onClearAppCache,
+  onSelectionHeaderChange,
 }) => {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
@@ -494,6 +495,42 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
     return computeMultiSelectionStats(selectedNodes, files, true).totalBytes;
   }, [tool, selectedNodes, files]);
 
+  useEffect(() => {
+    if (!onSelectionHeaderChange) return;
+    if (!isSelecting) {
+      onSelectionHeaderChange(null);
+      return;
+    }
+    onSelectionHeaderChange({
+      selectedCount: selectedIds.length,
+      totalCount: visibleSelectableIds.length,
+      totalBytes: selectedBytes,
+      allSelected: allVisibleSelected,
+      canRangeSelect,
+      hasRangeGap,
+      onClear: () => setSelectedIds([]),
+      onToggleSelectAll: () =>
+        setSelectedIds(allVisibleSelected ? [] : visibleSelectableIds),
+      onSelectRange: handleSelectRange,
+    });
+  }, [
+    onSelectionHeaderChange,
+    isSelecting,
+    selectedIds.length,
+    visibleSelectableIds,
+    selectedBytes,
+    allVisibleSelected,
+    canRangeSelect,
+    hasRangeGap,
+    handleSelectRange,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      onSelectionHeaderChange?.(null);
+    };
+  }, [onSelectionHeaderChange]);
+
   const activeTabIndex = ANALYZER_TABS.findIndex((t) => t.id === tool);
 
   const resetPaneTransform = useCallback((animated: boolean) => {
@@ -610,67 +647,6 @@ export const AnalyzerView: React.FC<AnalyzerViewProps> = memo(({
           </button>
         )}
       </div>
-
-      {/* Selection Banner */}
-      {isSelecting && (
-        <div className="px-3.5 sm:px-4 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-900/60 flex items-center justify-between gap-2 text-xs sm:text-sm">
-          <div className="flex items-center gap-2 min-w-0 truncate">
-            <span className="font-semibold text-blue-700 dark:text-blue-300 tabular-nums">
-              {visibleSelectableIds.length > 0
-                ? `${selectedIds.length}/${visibleSelectableIds.length}`
-                : `${selectedIds.length} selected`}
-            </span>
-            {selectedBytes > 0 && (
-              <span className="text-xs font-bold text-blue-700 dark:text-blue-300 tabular-nums bg-blue-100/90 dark:bg-blue-900/60 px-2 py-0.5 rounded-md shrink-0">
-                {formatBytes(selectedBytes, 2)}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleSelectRange}
-              disabled={!canRangeSelect}
-              title={
-                canRangeSelect
-                  ? hasRangeGap
-                    ? 'Select all items between first and last selected'
-                    : 'Range selected'
-                  : 'Select 2 or more items to select range'
-              }
-              aria-label="Select range"
-              className="p-1 rounded-lg text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 disabled:opacity-40 disabled:pointer-events-none shrink-0"
-            >
-              <svg
-                width="15"
-                height="15"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M4 8V5a1 1 0 0 1 1-1h3" />
-                <path d="M16 4h3a1 1 0 0 1 1 1v3" />
-                <path d="M20 16v3a1 1 0 0 1-1 1h-3" />
-                <path d="M8 20H5a1 1 0 0 1-1-1v-3" />
-                <path d="M7 12h10" />
-                <path d="m10 9-3 3 3 3" />
-                <path d="m14 9 3 3-3 3" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedIds([])}
-              className="text-[11px] sm:text-xs font-medium text-blue-700 dark:text-blue-300 hover:underline flex items-center gap-1 shrink-0 whitespace-nowrap"
-            >
-              <X size={13} /> Clear
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Swipeable Analyzer Tab Content */}
       <div

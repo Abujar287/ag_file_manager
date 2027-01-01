@@ -8,6 +8,7 @@ import {
   ClipboardState,
   FileNode,
   InstalledApp,
+  SelectionHeaderState,
   SortBy,
   SortOrder,
   TabWindow,
@@ -16,7 +17,7 @@ import {
 import { INITIAL_FILES } from './data/initialFileSystem';
 import { computeMultiSelectionStats, getBaseName, getNodePath, inferFileKind } from './utils/formatters';
 import { buildZipBlob, triggerBlobDownload } from './utils/zipExport';
-import { TopBar } from './components/TopBar';
+import { SelectionHeaderBar, TopBar } from './components/TopBar';
 import { NavigationDrawer } from './components/NavigationDrawer';
 import { HomeDashboard } from './components/HomeDashboard';
 import { FileBrowser } from './components/FileBrowser';
@@ -47,6 +48,7 @@ import {
   requestStoragePermission,
 } from './services/deviceStorageService';
 import { APP_VERSION_NAME } from './versionInfo';
+import type { RemoteUpdateManifest } from './services/updateTypes';
 
 const LATEST_VERSION_NAME = APP_VERSION_NAME;
 const MAX_WINDOWS = 6;
@@ -228,6 +230,8 @@ export default function App() {
   const [viewingFile, setViewingFile] = useState<FileNode | null>(null);
   const [viewingContextFiles, setViewingContextFiles] = useState<FileNode[]>([]);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [detectedUpdateManifest, setDetectedUpdateManifest] = useState<RemoteUpdateManifest | null>(null);
+  const [selectionHeader, setSelectionHeader] = useState<SelectionHeaderState | null>(null);
   const [viewSortModalOpen, setViewSortModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -299,6 +303,80 @@ export default function App() {
   // Single Fixed Theme (Charcoal / Slate Grey) across the entire app
   useEffect(() => {
     document.documentElement.classList.add('dark');
+  }, []);
+
+  // Refs keep latest version & toast helper without re-triggering the startup effect on re-renders
+  const updateVersionRef = useRef({
+    versionName: settings.currentVersionName,
+    versionCode: settings.currentVersionCode,
+  });
+  updateVersionRef.current = {
+    versionName: settings.currentVersionName,
+    versionCode: settings.currentVersionCode,
+  };
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+  const startupCheckInitializedRef = useRef(false);
+
+  // Lazy-loaded background update check (runs once 2.5s after boot, then every 15 min with dedupe guard)
+  useEffect(() => {
+    if (startupCheckInitializedRef.current) return;
+    startupCheckInitializedRef.current = true;
+    let active = true;
+
+    const runSilentUpdateCheck = async () => {
+      try {
+        const mod = await import('./services/updateChecker');
+        if (!active) return;
+
+        const reconciled = mod.reconcilePendingInstallOnStartup();
+        if (reconciled.upgraded && reconciled.versionName && reconciled.versionCode) {
+          setSettings((prev) => ({
+            ...prev,
+            currentVersionName: reconciled.versionName!,
+            currentVersionCode: reconciled.versionCode!,
+            updateScenario: 'up_to_date',
+          }));
+          showToastRef.current(`Updated to AG File Manager v${reconciled.versionName}`);
+          return;
+        }
+
+        if (!mod.shouldRunAutoCheck()) return;
+
+        const { versionName, versionCode } = updateVersionRef.current;
+        const result = await mod.checkForUpdates({
+          currentVersionName: versionName,
+          currentVersionCode: versionCode,
+          fallbackTargetVersion: LATEST_VERSION_NAME,
+        });
+        mod.markAutoCheckCompleted();
+        if (!active) return;
+
+        if (
+          result.status === 'update_available' &&
+          result.manifest &&
+          !mod.isReleaseDismissed(result.manifest)
+        ) {
+          setDetectedUpdateManifest(result.manifest);
+          setUpdateModalOpen(true);
+        }
+      } catch {
+        // Automatic background checks never block or interrupt startup
+      }
+    };
+
+    const bootTimer = window.setTimeout(() => {
+      void runSilentUpdateCheck();
+    }, 2500);
+    const intervalTimer = window.setInterval(() => {
+      void runSilentUpdateCheck();
+    }, 15 * 60 * 1000);
+
+    return () => {
+      active = false;
+      window.clearTimeout(bootTimer);
+      window.clearInterval(intervalTimer);
+    };
   }, []);
 
   // If SD card gets unmounted while viewing an SD folder, safely close SD windows or return Home
@@ -2371,29 +2449,36 @@ export default function App() {
         }}
       />
 
-      {/* Top Header Bar */}
-      <TopBar
-        onOpenDrawer={() => setDrawerOpen((prev) => !prev)}
-        onGoHome={() => navigateInActiveTab({ type: 'home' })}
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        searchOpen={searchOpen}
-        onToggleSearch={setSearchOpen}
-        onNewItem={(type) => setNewItemType(type)}
-        onUploadFiles={() => fileUploadInputRef.current?.click()}
-        onOpenViewSort={() => setViewSortModalOpen(true)}
-        windows={windows}
-        activeWindowId={activeWindow?.id ?? null}
-        isHomeActive={isHomeActive}
-        maxWindows={MAX_WINDOWS}
-        onSelectWindow={handleSelectWindow}
-        onNewWindow={handleNewWindow}
-        onCloseWindow={handleCloseWindow}
-        onCloseOtherWindows={handleCloseOtherWindows}
-        onCloseAllWindows={handleCloseAllWindows}
-        rightMenuOpen={rightMenuOpen}
-        onRightMenuOpenChange={setRightMenuOpen}
-      />
+      {/* Single Top Header Slot: Selection Mode COMPLETELY replaces the normal TopBar */}
+      {selectionHeader && selectionHeader.selectedCount > 0 ? (
+        <SelectionHeaderBar state={selectionHeader} />
+      ) : (
+        <TopBar
+          onOpenDrawer={() => setDrawerOpen((prev) => !prev)}
+          onGoHome={() => {
+            setSelectionHeader(null);
+            navigateInActiveTab({ type: 'home' });
+          }}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          searchOpen={searchOpen}
+          onToggleSearch={setSearchOpen}
+          onNewItem={(type) => setNewItemType(type)}
+          onUploadFiles={() => fileUploadInputRef.current?.click()}
+          onOpenViewSort={() => setViewSortModalOpen(true)}
+          windows={windows}
+          activeWindowId={activeWindow?.id ?? null}
+          isHomeActive={isHomeActive}
+          maxWindows={MAX_WINDOWS}
+          onSelectWindow={handleSelectWindow}
+          onNewWindow={handleNewWindow}
+          onCloseWindow={handleCloseWindow}
+          onCloseOtherWindows={handleCloseOtherWindows}
+          onCloseAllWindows={handleCloseAllWindows}
+          rightMenuOpen={rightMenuOpen}
+          onRightMenuOpenChange={setRightMenuOpen}
+        />
+      )}
 
       <div className="flex-1 flex">
         {/* Left Navigation Drawer (Docked on lg+, smooth slide-over on smaller screens) */}
@@ -2444,6 +2529,7 @@ export default function App() {
               onToggleFavourite={handleToggleFavourite}
               onCompressZip={handleCompressZip}
               onShowProperties={setPropertiesNodes}
+              onSelectionHeaderChange={setSelectionHeader}
             />
           ) : activeScreen.type === 'home' ? (
             <HomeDashboard
@@ -2468,6 +2554,7 @@ export default function App() {
               onBackupApk={handleBackupAppApk}
               onShareApk={handleShareAppApk}
               onShowToast={showToast}
+              onSelectionHeaderChange={setSelectionHeader}
             />
           ) : activeScreen.type === 'folder' || activeScreen.type === 'category' ? (
             <FileBrowser
@@ -2499,6 +2586,7 @@ export default function App() {
               onToggleFavourite={handleToggleFavourite}
               onCompressZip={handleCompressZip}
               onShowProperties={setPropertiesNodes}
+              onSelectionHeaderChange={setSelectionHeader}
             />
           ) : activeScreen.type === 'analyzer' ? (
             <AnalyzerView
@@ -2523,6 +2611,7 @@ export default function App() {
               onShowProperties={setPropertiesNodes}
               onCleanEmptyFolders={handleCleanEmptyFolders}
               onClearAppCache={handleClearAppCache}
+              onSelectionHeaderChange={setSelectionHeader}
             />
           ) : activeScreen.type === 'settings' ? (
             <SettingsView
@@ -2665,7 +2754,11 @@ export default function App() {
         currentVersionCode={settings.currentVersionCode}
         newVersion={LATEST_VERSION_NAME}
         scenario={settings.updateScenario}
-        onClose={() => setUpdateModalOpen(false)}
+        initialManifest={detectedUpdateManifest}
+        onClose={() => {
+          setUpdateModalOpen(false);
+          setDetectedUpdateManifest(null);
+        }}
         onSaveApkToPublicDownloads={handleSaveApkToPublicDownloads}
         onInstallCompleted={handleInstallCompleted}
       />

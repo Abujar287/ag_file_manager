@@ -37,7 +37,8 @@ import java.util.concurrent.TimeUnit
 data class UpdateInfo(
     val versionCode: Int,
     val versionName: String,
-    val apkUrl: String
+    val apkUrl: String,
+    val hasExplicitVersionCode: Boolean = true
 )
 
 class UpdateManager(
@@ -62,9 +63,17 @@ class UpdateManager(
             val result = fetchUpdateManifest()
             mainHandler.post {
                 result.onSuccess { info ->
-                    if (info.versionCode > BuildConfig.VERSION_CODE ||
-                        compareVer(info.versionName, BuildConfig.VERSION_NAME) > 0
-                    ) {
+                    val verDiff = compareVer(info.versionName, BuildConfig.VERSION_NAME)
+                    val isNewer = when {
+                        verDiff < 0 -> false
+                        verDiff == 0 -> info.hasExplicitVersionCode && info.versionCode > BuildConfig.VERSION_CODE
+                        else -> !(info.hasExplicitVersionCode && info.versionCode > 0 && info.versionCode <= BuildConfig.VERSION_CODE)
+                    }
+                    android.util.Log.i(
+                        "UpdateCheck",
+                        "Installed=${BuildConfig.VERSION_NAME} (code=${BuildConfig.VERSION_CODE}) vs Remote=${info.versionName} (code=${info.versionCode}, explicit=${info.hasExplicitVersionCode}) -> isNewer=$isNewer"
+                    )
+                    if (isNewer) {
                         showMinimalUpdateDialog(info)
                     } else {
                         AlertDialog.Builder(activity)
@@ -564,16 +573,21 @@ class UpdateManager(
                         }
                         if (assetUrl.isBlank()) continue
                         val verifiedUrl = resolveReachableApkUrl(assetUrl) ?: assetUrl
-                        val syntheticCode = maxOf(BuildConfig.VERSION_CODE + 1, 1)
+                        val bodyText = rel.optString("body", "")
+                        val buildMatch = Regex("(?:build|version[_\\s-]?code)\\s*[:=#]?\\s*(\\d{1,9})", RegexOption.IGNORE_CASE)
+                            .find(bodyText)
+                        val parsedCode = buildMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        val hasExplicit = parsedCode != null && parsedCode > 0
                         val info = UpdateInfo(
-                            versionCode = syntheticCode,
+                            versionCode = if (hasExplicit) parsedCode!! else 0,
                             versionName = relVer,
-                            apkUrl = verifiedUrl
+                            apkUrl = verifiedUrl,
+                            hasExplicitVersionCode = hasExplicit
                         )
                         synchronized(lock) {
                             val currentBest = best
                             val verCmp = if (currentBest == null) 1 else compareVer(info.versionName, currentBest.versionName)
-                            if (currentBest == null || verCmp > 0) {
+                            if (currentBest == null || verCmp > 0 || (verCmp == 0 && hasExplicit && !currentBest.hasExplicitVersionCode)) {
                                 best = info
                             }
                         }

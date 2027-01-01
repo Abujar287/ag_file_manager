@@ -35,7 +35,8 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react';
-import { ActiveScreen, TabWindow } from '../types/fileManager';
+import { ActiveScreen, SelectionHeaderState, TabWindow } from '../types/fileManager';
+import { formatBytes } from '../utils/formatters';
 
 let measureCtx: CanvasRenderingContext2D | null = null;
 function measureWindowLabelWidth(text: string): number {
@@ -640,6 +641,102 @@ export const TopBar: React.FC<TopBarProps> = ({
             </div>
           </>
         )}
+      </div>
+    </header>
+  );
+};
+
+interface SelectionHeaderBarProps {
+  state: SelectionHeaderState;
+}
+
+export const SelectionHeaderBar: React.FC<SelectionHeaderBarProps> = ({ state }) => {
+  const {
+    selectedCount,
+    totalCount,
+    totalBytes,
+    allSelected,
+    canRangeSelect,
+    hasRangeGap,
+    onClear,
+    onToggleSelectAll,
+    onSelectRange,
+  } = state;
+
+  return (
+    <header
+      className="sticky top-0 z-30 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800"
+      role="toolbar"
+      aria-label="Selection mode"
+    >
+      <div className="h-14 px-2 sm:px-4 flex items-center justify-between gap-2 sm:gap-3">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={onClear}
+            className="w-9 h-9 flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
+            aria-label="Clear selection"
+            title="Exit selection mode"
+          >
+            <X size={20} />
+          </button>
+          <div className="flex items-center gap-2 min-w-0 truncate">
+            <span className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+              {totalCount > 0 ? `${selectedCount}/${totalCount}` : `${selectedCount} selected`}
+            </span>
+            {totalBytes > 0 && (
+              <span className="text-xs font-semibold text-blue-700 dark:text-blue-300 tabular-nums bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 rounded-md shrink-0">
+                {formatBytes(totalBytes, 2)}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {totalCount > 0 && (
+            <button
+              type="button"
+              onClick={onToggleSelectAll}
+              className="text-xs sm:text-sm font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 rounded-lg px-2.5 py-1.5 transition-colors shrink-0 whitespace-nowrap"
+            >
+              {allSelected ? 'Deselect All' : 'Select All'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onSelectRange}
+            disabled={!canRangeSelect}
+            title={
+              canRangeSelect
+                ? hasRangeGap
+                  ? 'Select all items between first and last selected'
+                  : 'Range selected'
+                : 'Select 2 or more items to select range'
+            }
+            aria-label="Select range"
+            className="w-9 h-9 flex items-center justify-center rounded-xl text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:pointer-events-none transition-colors shrink-0"
+          >
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M4 8V5a1 1 0 0 1 1-1h3" />
+              <path d="M16 4h3a1 1 0 0 1 1 1v3" />
+              <path d="M20 16v3a1 1 0 0 1-1 1h-3" />
+              <path d="M8 20H5a1 1 0 0 1-1-1v-3" />
+              <path d="M7 12h10" />
+              <path d="m10 9-3 3 3 3" />
+              <path d="m14 9 3 3-3 3" />
+            </svg>
+          </button>
+        </div>
       </div>
     </header>
   );
