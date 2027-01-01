@@ -670,6 +670,32 @@ class MainActivity : Activity() {
         }
 
         @JavascriptInterface
+        fun getAppBuildTimestamp(): Long {
+            return try {
+                val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageInfo(packageName, 0)
+                }
+                info.lastUpdateTime
+            } catch (_: Exception) {
+                0L
+            }
+        }
+
+        @JavascriptInterface
+        fun clearWebCacheAndReload() {
+            runOnUiThread {
+                try {
+                    webView?.clearCache(true)
+                    webView?.reload()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun getDeviceStorageStats(): String {
             return try {
                 val internal = StorageAnalyzer.getInternalStorage()
@@ -2818,13 +2844,13 @@ class MainActivity : Activity() {
         private fun removeExistingDownload(fileName: String) {
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val projection = arrayOf(MediaStore.Downloads._ID)
-                    val selection = "${MediaStore.Downloads.DISPLAY_NAME} = ?"
+                    val projection = arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME)
+                    val selection = "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?"
                     contentResolver.query(
                         MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                         projection,
                         selection,
-                        arrayOf(fileName),
+                        arrayOf("AG_File_Manager_v%.apk"),
                         null
                     )?.use { cursor ->
                         while (cursor.moveToNext()) {
@@ -2833,10 +2859,17 @@ class MainActivity : Activity() {
                             contentResolver.delete(uri, null, null)
                         }
                     }
-                } else {
-                    val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                    val existing = File(dir, fileName)
-                    if (existing.exists()) existing.delete()
+                }
+                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                dir?.listFiles()?.forEach { child ->
+                    if (
+                        child.isFile &&
+                        (child.name == fileName ||
+                            (child.name.startsWith("AG_File_Manager_v", ignoreCase = true) &&
+                                child.name.endsWith(".apk", ignoreCase = true)))
+                    ) {
+                        child.delete()
+                    }
                 }
             } catch (_: Exception) {
             }

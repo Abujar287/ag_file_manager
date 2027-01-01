@@ -35,6 +35,8 @@ export interface AndroidBridgeInterface {
   requestStoragePermissions?: () => void;
   getAppVersionCode?: () => number;
   getAppVersionName?: () => string;
+  getAppBuildTimestamp?: () => number;
+  clearWebCacheAndReload?: () => void;
   getDeviceStorageStats?: () => string;
   listDirectory?: (path: string) => string;
   listDirectoryAsync?: (requestId: string, path: string) => void;
@@ -104,7 +106,11 @@ export function isRunningInAndroidApp(): boolean {
   return getNativeBridge() !== null;
 }
 
-export function getRunningAppVersion(): { versionCode: number; versionName: string } {
+export function getRunningAppVersion(): {
+  versionCode: number;
+  versionName: string;
+  buildTimestampMs?: number;
+} {
   const bridge = getNativeBridge();
   if (bridge) {
     try {
@@ -116,9 +122,14 @@ export function getRunningAppVersion(): { versionCode: number; versionName: stri
         typeof bridge.getAppVersionName === 'function'
           ? bridge.getAppVersionName()
           : APP_VERSION_NAME;
+      const ts =
+        typeof bridge.getAppBuildTimestamp === 'function'
+          ? Number(bridge.getAppBuildTimestamp())
+          : 0;
       return {
         versionCode: Number(code) || APP_VERSION_CODE,
         versionName: name || APP_VERSION_NAME,
+        buildTimestampMs: Number.isFinite(ts) && ts > 0 ? ts : undefined,
       };
     } catch {
       // fall back to bundle version constants
@@ -128,6 +139,38 @@ export function getRunningAppVersion(): { versionCode: number; versionName: stri
     versionCode: APP_VERSION_CODE,
     versionName: APP_VERSION_NAME,
   };
+}
+
+export async function forceRefreshWebApp(): Promise<void> {
+  try {
+    localStorage.removeItem('ag_fm_update_last_auto_check_v1');
+    localStorage.removeItem('ag_fm_update_dismissed_v1');
+  } catch {
+    // ignore storage errors
+  }
+
+  try {
+    if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+  } catch {
+    // ignore cache storage errors
+  }
+
+  const bridge = getNativeBridge();
+  if (bridge && typeof bridge.clearWebCacheAndReload === 'function') {
+    try {
+      bridge.clearWebCacheAndReload();
+      return;
+    } catch {
+      // fall through to window reload
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.location.reload();
+  }
 }
 
 /**

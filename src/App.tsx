@@ -256,8 +256,6 @@ export default function App() {
     fileName: string;
     reason: string;
   } | null>(null);
-  const [playProtectFile, setPlayProtectFile] = useState<FileNode | null>(null);
-  const [playProtectScanning, setPlayProtectScanning] = useState(true);
 
   // Swipe & edge-drag navigation state (DOM-driven to avoid 60fps full-tree re-renders)
   const leftWrapperRef = useRef<HTMLDivElement>(null);
@@ -385,11 +383,53 @@ export default function App() {
       void runSilentUpdateCheck();
     }, 15 * 60 * 1000);
 
+    window.addEventListener('android_install_resume_result', onInstallResume);
+
     return () => {
       active = false;
       window.clearTimeout(bootTimer);
       window.clearInterval(intervalTimer);
+      window.removeEventListener('android_install_resume_result', onInstallResume);
     };
+
+    async function onInstallResume(ev: Event) {
+      const detail = (ev as CustomEvent).detail as
+        | {
+            upgraded?: boolean;
+            launchFailed?: boolean;
+            versionCode?: number;
+            versionName?: string;
+          }
+        | undefined;
+      try {
+        const mod = await import('./services/updateChecker');
+        mod.clearPendingInstallRecord();
+        if (detail?.upgraded) {
+          const installedName = detail.versionName || updateVersionRef.current.versionName;
+          const installedCode = Number(detail.versionCode) || updateVersionRef.current.versionCode;
+          mod.syncInstalledReleaseState(installedName, installedCode);
+          mod.markAutoCheckCompleted();
+          setSettings((prev) => ({
+            ...prev,
+            currentVersionName: installedName,
+            currentVersionCode: installedCode,
+            updateScenario: 'up_to_date',
+          }));
+          setUpdateModalOpen(false);
+          setDetectedUpdateManifest(null);
+          showToastRef.current(`Updated to AG File Manager v${installedName}`);
+        } else if (detail?.launchFailed) {
+          setUpdateModalOpen(false);
+          setDetectedUpdateManifest(null);
+          showToastRef.current('Could not launch installer. Open Download folder to install APK.');
+        } else {
+          setUpdateModalOpen(false);
+          setDetectedUpdateManifest(null);
+        }
+      } catch {
+        // ignore resume sync error
+      }
+    }
   }, []);
 
   // If SD card gets unmounted while viewing an SD folder, safely close SD windows or return Home
@@ -1301,11 +1341,12 @@ export default function App() {
             // continue
           }
         }
-        setPlayProtectFile(file);
-        setPlayProtectScanning(true);
-        window.setTimeout(() => {
-          setPlayProtectScanning(false);
-        }, 1200);
+        if (typeof bridge.installApk === 'function') {
+          const launched = bridge.installApk(file.realPath);
+          if (!launched && bridge.canRequestPackageInstalls?.() !== false) {
+            showToast(`Could not open installer for ${file.name}`);
+          }
+        }
         return;
       }
 
@@ -3029,61 +3070,6 @@ export default function App() {
           folderScanInputRef.current?.click();
         }}
       />
-
-      {playProtectFile && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60">
-          <div className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl p-6 space-y-5 text-center">
-            <div className="w-16 h-16 mx-auto rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
-              {playProtectScanning ? (
-                <div className="w-8 h-8 rounded-full border-3 border-emerald-600 border-t-transparent animate-spin" />
-              ) : (
-                <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
-                </svg>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                Google Play Protect Scan
-              </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                {playProtectScanning
-                  ? `Scanning ${playProtectFile.name} for malware and security threats...`
-                  : `Google Play Protect scanned ${playProtectFile.name}. No harmful apps found. Safe to install.`}
-              </p>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setPlayProtectFile(null)}
-                className="flex-1 min-h-[42px] px-4 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                Cancel
-              </button>
-              {!playProtectScanning && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const fileToInstall = playProtectFile;
-                    setPlayProtectFile(null);
-                    const bridge = getNativeBridge();
-                    if (bridge && fileToInstall.realPath && typeof bridge.installApk === 'function') {
-                      bridge.installApk(fileToInstall.realPath);
-                    } else {
-                      showToast(`Installed ${fileToInstall.name}`);
-                    }
-                  }}
-                  className="flex-1 min-h-[42px] px-4 py-2 rounded-xl text-sm font-semibold bg-emerald-600 hover:bg-emerald-700 text-white"
-                >
-                  Install
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Lightweight Toast */}
       {toastMessage && (

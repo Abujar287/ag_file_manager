@@ -158,9 +158,9 @@ const MicroSdCard: React.FC<MicroSdCardProps> = memo(({
         />
       </svg>
 
-      <div className="relative z-10 px-2.5 min-[380px]:px-3 sm:px-4 pt-3 pb-4 sm:pt-4 sm:pb-5 flex items-center gap-2 min-[380px]:gap-2.5 sm:gap-3.5 min-h-[84px] sm:min-h-[104px] overflow-hidden">
+      <div className="relative z-10 px-2 min-[380px]:px-3 sm:px-4 pt-3 pb-4 sm:pt-4 sm:pb-5 flex items-center gap-1.5 min-[380px]:gap-2.5 sm:gap-3.5 min-h-[84px] sm:min-h-[104px] overflow-hidden">
         {/* Left: Clean Circular Progress Ring showing Available % */}
-        <div className="relative w-10 h-10 min-[380px]:w-11 min-[380px]:h-11 sm:w-14 sm:h-14 shrink-0 flex items-center justify-center">
+        <div className="relative w-9 h-9 min-[380px]:w-11 min-[380px]:h-11 sm:w-14 sm:h-14 shrink-0 flex items-center justify-center">
           <svg className="w-full h-full -rotate-90" viewBox="0 0 38 38" aria-hidden="true">
             <circle
               cx="19"
@@ -184,12 +184,12 @@ const MicroSdCard: React.FC<MicroSdCardProps> = memo(({
               />
             )}
           </svg>
-          <span className="absolute inset-0 flex items-center justify-center text-[10px] min-[380px]:text-[11px] sm:text-sm font-medium text-white tabular-nums tracking-tight leading-none pointer-events-none select-none">
+          <span className="absolute inset-0 flex items-center justify-center text-[9.5px] min-[380px]:text-[11px] sm:text-sm font-medium text-white tabular-nums tracking-tight leading-none pointer-events-none select-none">
             {isMounted ? `${freePercent}%` : '0%'}
           </span>
         </div>
 
-        {/* Right Content - Title + Arrow, <free> GB free / <total> GB */}
+        {/* Right Content - Title + Arrow, single-line <free> GB free / <total> GB */}
         <div className="flex-1 min-w-0 overflow-hidden flex flex-col justify-center gap-1 sm:gap-1.5">
           <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 w-full">
             <h2 className="text-[11px] min-[380px]:text-xs sm:text-[15px] font-medium text-white tracking-tight leading-tight whitespace-nowrap truncate">
@@ -204,18 +204,18 @@ const MicroSdCard: React.FC<MicroSdCardProps> = memo(({
             )}
           </div>
 
-          <div className="text-[9.5px] min-[380px]:text-[10.5px] sm:text-xs tabular-nums leading-snug min-w-0">
+          <div className="w-full min-w-0 overflow-hidden leading-none">
             {isMounted ? (
-              <div className="flex flex-wrap items-baseline gap-x-1">
-                <span className="text-[#fb923c] font-semibold whitespace-nowrap">
+              <div className="flex flex-nowrap items-baseline gap-0.5 min-[380px]:gap-1 whitespace-nowrap text-[7.5px] min-[350px]:text-[8.5px] min-[390px]:text-[9.5px] min-[450px]:text-[10.5px] sm:text-xs tracking-[-0.02em] sm:tracking-normal tabular-nums">
+                <span className="text-[#fb923c] font-semibold whitespace-nowrap shrink-0">
                   {freeLabel} free
                 </span>
-                <span className="text-slate-300/80 font-normal whitespace-nowrap">
+                <span className="text-slate-300/80 font-normal whitespace-nowrap shrink-0">
                   / {totalLabel}
                 </span>
               </div>
             ) : (
-              <span className="text-slate-300/70 font-normal whitespace-nowrap block truncate">
+              <span className="text-[9.5px] min-[380px]:text-[10.5px] sm:text-xs text-slate-300/70 font-normal whitespace-nowrap block truncate">
                 {unmountedText}
               </span>
             )}
