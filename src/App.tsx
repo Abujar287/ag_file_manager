@@ -237,6 +237,10 @@ export default function App() {
   const [viewingContextFiles, setViewingContextFiles] = useState<FileNode[]>([]);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [detectedUpdateManifest, setDetectedUpdateManifest] = useState<RemoteUpdateManifest | null>(null);
+  const [postInstallCompleted, setPostInstallCompleted] = useState<{
+    versionName: string;
+    versionCode: number;
+  } | null>(null);
   const [selectionHeader, setSelectionHeader] = useState<SelectionHeaderState | null>(null);
   const selectionHeaderRef = useRef<SelectionHeaderState | null>(null);
   selectionHeaderRef.current = selectionHeader;
@@ -418,14 +422,19 @@ export default function App() {
             currentVersionCode: installedCode,
             updateScenario: 'up_to_date',
           }));
-          setUpdateModalOpen(false);
+          setPostInstallCompleted({
+            versionName: installedName,
+            versionCode: installedCode,
+          });
           setDetectedUpdateManifest(null);
-          showToastRef.current(`Updated to AG File Manager v${installedName}`);
+          setUpdateModalOpen(true);
         } else if (detail?.launchFailed) {
+          setPostInstallCompleted(null);
           setUpdateModalOpen(false);
           setDetectedUpdateManifest(null);
           showToastRef.current('Could not launch installer. Open Download folder to install APK.');
         } else {
+          setPostInstallCompleted(null);
           setUpdateModalOpen(false);
           setDetectedUpdateManifest(null);
         }
@@ -1042,6 +1051,8 @@ export default function App() {
     }
     if (updateModalOpen) {
       setUpdateModalOpen(false);
+      setDetectedUpdateManifest(null);
+      setPostInstallCompleted(null);
       return;
     }
     if (rightMenuOpen) {
@@ -3018,9 +3029,11 @@ export default function App() {
         newVersion={LATEST_VERSION_NAME}
         scenario={settings.updateScenario}
         initialManifest={detectedUpdateManifest}
+        postInstallCompleted={postInstallCompleted}
         onClose={() => {
           setUpdateModalOpen(false);
           setDetectedUpdateManifest(null);
+          setPostInstallCompleted(null);
         }}
         onSaveApkToPublicDownloads={handleSaveApkToPublicDownloads}
         onInstallCompleted={handleInstallCompleted}

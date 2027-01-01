@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Download, FolderCheck, RefreshCw, X } from 'lucide-react';
+import { CheckCircle2, X } from 'lucide-react';
 import { UpdateScenario } from '../types/fileManager';
 import {
-  forceRefreshWebApp,
   getNativeBridge,
   getRunningAppVersion,
   isRunningInAndroidApp,
@@ -17,8 +16,6 @@ import {
 } from '../services/updateChecker';
 import { ActiveDownloadHandle, startUpdateDownload } from '../services/updateDownloader';
 import { RemoteUpdateManifest } from '../services/updateTypes';
-import { formatBytes, formatDateTime } from '../utils/formatters';
-import { AppLogo } from './AppLogo';
 
 interface UpdateModalProps {
   open: boolean;
@@ -27,6 +24,7 @@ interface UpdateModalProps {
   newVersion: string;
   scenario: UpdateScenario;
   initialManifest?: RemoteUpdateManifest | null;
+  postInstallCompleted?: { versionName: string; versionCode: number } | null;
   onClose: () => void;
   onSaveApkToPublicDownloads: (filename: string, sizeBytes: number) => void;
   onInstallCompleted: (newVersionName: string, newVersionCode: number) => void;
@@ -38,10 +36,12 @@ type ModalPhase =
   | 'apk_building'
   | 'prompt'
   | 'downloading'
-  | 'ready'
+  | 'installed'
   | 'permission_prompt'
   | 'signature_conflict'
   | 'error';
+
+const FIRST_SEEN_INSTALL_TS_KEY = 'ag_fm_current_install_ts_v1';
 
 function parseTimestampMs(raw?: string | number | null): number | null {
   if (typeof raw === 'number') {
@@ -59,33 +59,52 @@ function parseTimestampMs(raw?: string | number | null): number | null {
 function getSyncedTimestampMs(currentCode: number, currentName: string): number | null {
   try {
     const raw = localStorage.getItem('ag_fm_update_synced_v1');
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as {
-      versionCode?: number;
-      versionName?: string;
-      publishedAt?: string;
-      syncedAt?: number;
-    };
-    if (
-      parsed.versionCode === currentCode ||
-      (parsed.versionName && parsed.versionName === currentName)
-    ) {
-      return (
-        parseTimestampMs(parsed.publishedAt) ||
-        parseTimestampMs(parsed.syncedAt) ||
-        null
-      );
+    if (raw) {
+      const parsed = JSON.parse(raw) as {
+        versionCode?: number;
+        versionName?: string;
+        publishedAt?: string;
+        syncedAt?: number;
+      };
+      if (
+        parsed.versionCode === currentCode ||
+        (parsed.versionName && parsed.versionName === currentName)
+      ) {
+        const hit = parseTimestampMs(parsed.publishedAt) || parseTimestampMs(parsed.syncedAt);
+        if (hit) return hit;
+      }
     }
+
+    const fallbackRaw = localStorage.getItem(FIRST_SEEN_INSTALL_TS_KEY);
+    if (fallbackRaw) {
+      const parsed = JSON.parse(fallbackRaw) as { versionName?: string; ts?: number };
+      if (parsed.versionName === currentName && parsed.ts && parsed.ts > 0) {
+        return parsed.ts;
+      }
+    }
+
+    const now = Date.now();
+    localStorage.setItem(
+      FIRST_SEEN_INSTALL_TS_KEY,
+      JSON.stringify({ versionName: currentName, ts: now })
+    );
+    return now;
   } catch {
-    // ignore storage read error
+    return null;
   }
-  return null;
 }
 
-function extractApkFileName(path: string | undefined, fallbackName: string): string {
-  if (!path) return fallbackName;
-  const parts = path.split('/').filter(Boolean);
-  return parts[parts.length - 1] || fallbackName;
+function formatShortDate(epochMs: number): string {
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    }).format(new Date(epochMs));
+  } catch {
+    const d = new Date(epochMs);
+    return `${d.getMonth() + 1}/${d.getDate()}/${String(d.getFullYear()).slice(-2)}`;
+  }
 }
 
 export const UpdateModal: React.FC<UpdateModalProps> = ({
@@ -95,6 +114,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   newVersion,
   scenario,
   initialManifest,
+  postInstallCompleted,
   onClose,
   onSaveApkToPublicDownloads,
   onInstallCompleted,
@@ -107,7 +127,6 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const [remoteManifest, setRemoteManifest] = useState<RemoteUpdateManifest | null>(null);
   const [downloadedApkPath, setDownloadedApkPath] = useState<string>('');
   const [retryAttempt, setRetryAttempt] = useState(0);
-  const [refreshingCache, setRefreshingCache] = useState(false);
 
   const downloadHandleRef = useRef<ActiveDownloadHandle | null>(null);
   const phaseRef = useRef<ModalPhase>(phase);
@@ -130,12 +149,16 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       return;
     }
 
+    if (postInstallCompleted) {
+      setPhase('installed');
+      return;
+    }
+
     setDownloadedBytes(0);
     setTotalBytes(0);
     setPercent(0);
     setErrorMessage('');
     setDownloadedApkPath('');
-    setRefreshingCache(false);
 
     if (initialManifest && retryAttempt === 0) {
       setRemoteManifest(initialManifest);
@@ -210,11 +233,17 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     newVersion,
     retryAttempt,
     initialManifest,
+    postInstallCompleted,
     clearTimers,
   ]);
 
-  const targetVersionName = remoteManifest?.versionName || newVersion || effectiveCurrentName;
-  const targetVersionCode = remoteManifest?.versionCode || effectiveCurrentCode;
+  const targetVersionName =
+    postInstallCompleted?.versionName ||
+    remoteManifest?.versionName ||
+    newVersion ||
+    effectiveCurrentName;
+  const targetVersionCode =
+    postInstallCompleted?.versionCode || remoteManifest?.versionCode || effectiveCurrentCode;
   const targetFilename = `AG_File_Manager_v${targetVersionName}.apk`;
   const isMandatory = Boolean(remoteManifest?.mandatory);
   const canDismiss = !isMandatory && phase !== 'downloading';
@@ -222,15 +251,15 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const currentTimestampMs =
     parseTimestampMs(runningVersion.buildTimestampMs) ??
     getSyncedTimestampMs(effectiveCurrentCode, effectiveCurrentName);
-  const currentTimestampLabel = currentTimestampMs
-    ? formatDateTime(currentTimestampMs)
-    : 'Installed build';
+  const currentDateLabel = currentTimestampMs
+    ? formatShortDate(currentTimestampMs)
+    : 'Recently';
 
   const remoteTimestampMs = parseTimestampMs(
     remoteManifest?.buildTimestamp || remoteManifest?.publishedAt
   );
-  const remoteTimestampLabel = remoteTimestampMs
-    ? formatDateTime(remoteTimestampMs)
+  const remoteDateLabel = remoteTimestampMs
+    ? formatShortDate(remoteTimestampMs)
     : 'Latest release';
 
   const launchNativeOrSimulatedInstall = useCallback(
@@ -258,19 +287,18 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         } else {
           clearPendingInstallRecord();
           setErrorMessage(
-            `Could not launch installer. Open Download/${targetFilename} to install.`
+            `Could not launch installer for Download/${targetFilename}. Please verify the downloaded APK.`
           );
           setPhase('error');
         }
         return;
       }
 
-      // Web preview fallback: sync installed release and dismiss cleanly without an "Updating..." overlay
+      // Web preview fallback: complete install seamlessly and show Open button
       clearPendingInstallRecord();
       syncInstalledReleaseState(targetVersionName, targetVersionCode, remoteManifest);
       onInstallCompleted(targetVersionName, targetVersionCode);
-      clearTimers();
-      onClose();
+      setPhase('installed');
     },
     [
       clearTimers,
@@ -294,7 +322,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       if (detail?.granted) {
         launchNativeOrSimulatedInstall();
       } else {
-        setPhase('ready');
+        setErrorMessage('Install permission is required to install the update.');
+        setPhase('error');
       }
     };
 
@@ -308,21 +337,14 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 
   const handleDismiss = () => {
     if (!canDismiss) return;
-    if (remoteManifest && (phase === 'prompt' || phase === 'ready')) {
+    if (remoteManifest && phase === 'prompt') {
       saveDismissedRelease(remoteManifest);
     }
     clearTimers();
     onClose();
   };
 
-  const handleForceRefresh = async () => {
-    if (refreshingCache) return;
-    setRefreshingCache(true);
-    clearTimers();
-    await forceRefreshWebApp();
-  };
-
-  const proceedAfterDownload = (resolvedPath: string) => {
+  const verifyAndInstall = (resolvedPath: string) => {
     const bridge = getNativeBridge();
     if (bridge && typeof bridge.checkApkInstallCompatibility === 'function') {
       try {
@@ -336,12 +358,12 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
           if (compat.code === 'signature_mismatch') {
             setErrorMessage(
               compat.reason ||
-                `Package conflicts with the existing installation. Uninstall the older app once, then install Download/${targetFilename}.`
+                `Package signature conflicts with the existing installation. Uninstall the older version once, then install Download/${targetFilename}.`
             );
             setPhase('signature_conflict');
             return;
           }
-          setErrorMessage(compat.reason || 'Downloaded package cannot be installed.');
+          setErrorMessage(compat.reason || 'Downloaded package verification failed.');
           setPhase('error');
           return;
         }
@@ -350,7 +372,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       }
     }
 
-    setPhase('ready');
+    launchNativeOrSimulatedInstall(resolvedPath);
   };
 
   const startDownload = () => {
@@ -389,10 +411,10 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             targetFilename,
             prog.totalBytes || prog.downloadedBytes || 4_100_000
           );
-          proceedAfterDownload(resolvedPath);
+          verifyAndInstall(resolvedPath);
         } else if (prog.status === 'failed') {
           downloadHandleRef.current = null;
-          setErrorMessage(prog.reason || 'Download interrupted. Please try again.');
+          setErrorMessage(prog.reason || 'Download failed. Please check your connection and retry.');
           setPhase('error');
         } else if (prog.status === 'cancelled') {
           downloadHandleRef.current = null;
@@ -411,15 +433,22 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     }
   };
 
-  const downloadedMb = (downloadedBytes / (1024 * 1024)).toFixed(2);
-  const totalMb = totalBytes > 0 ? (totalBytes / (1024 * 1024)).toFixed(2) : '';
-  const savedFileName = extractApkFileName(downloadedApkPath, targetFilename);
-  const finalSizeBytes = totalBytes || downloadedBytes || remoteManifest?.apkSizeBytes || 0;
+  const handleOpenAfterInstall = () => {
+    const bridge = getNativeBridge();
+    if (bridge && typeof bridge.relaunchApp === 'function') {
+      bridge.relaunchApp();
+    }
+    onClose();
+  };
+
+  const clampedPercent = Math.min(100, Math.max(0, percent));
+  const downloadedMb = (downloadedBytes / (1024 * 1024)).toFixed(1);
+  const totalMb = totalBytes > 0 ? (totalBytes / (1024 * 1024)).toFixed(1) : '';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/55">
       <div
-        className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden"
+        className="w-full max-w-sm box-border bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden"
         role="dialog"
         aria-modal="true"
       >
@@ -433,306 +462,198 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         )}
 
         {phase === 'up_to_date' && (
-          <div className="p-5 sm:p-6 space-y-4">
-            <div className="flex items-start gap-3 min-w-0">
-              <div className="shrink-0 pt-0.5">
-                <AppLogo size={38} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug">
-                  AG File Manager
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
-                  v{effectiveCurrentName} (Build #{effectiveCurrentCode})
-                </p>
-              </div>
+          <div className="p-4 sm:p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug truncate">
+                Up to Date
+              </h2>
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="Close"
-                className="p-1.5 -mr-1 -mt-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                className="p-1.5 -mr-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
               >
                 <X size={18} />
               </button>
             </div>
-            <p className="text-sm text-slate-700 dark:text-slate-300">
-              You are already running the latest version.
+            <p className="text-xs font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap truncate tabular-nums">
+              Easy File Manager &bull; v{effectiveCurrentName} &bull; Updated on {currentDateLabel}
             </p>
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="w-full min-h-[42px] px-5 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
-              >
-                OK
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleForceRefresh()}
-                disabled={refreshingCache}
-                className="w-full min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
-              >
-                <RefreshCw size={13} className={refreshingCache ? 'animate-spin' : ''} />
-                <span>Force Refresh Web App (Clear Cache)</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full min-h-[42px] px-5 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+            >
+              OK
+            </button>
           </div>
         )}
 
         {phase === 'apk_building' && (
-          <div className="p-5 sm:p-6 space-y-4">
-            <div className="flex items-start gap-3 min-w-0">
-              <div className="shrink-0 pt-0.5">
-                <AppLogo size={38} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug">
-                  AG File Manager
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
-                  v{effectiveCurrentName} (Build #{effectiveCurrentCode})
-                </p>
-              </div>
+          <div className="p-4 sm:p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug truncate">
+                New Update Available
+              </h2>
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="Close"
-                className="p-1.5 -mr-1 -mt-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                className="p-1.5 -mr-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
               >
                 <X size={18} />
               </button>
             </div>
             <p className="text-sm text-slate-700 dark:text-slate-300">
-              An update package is still being prepared. Please check again shortly.
+              The latest update package is still being prepared. Please check again shortly.
             </p>
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={onClose}
-                className="w-full min-h-[42px] px-5 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
-              >
-                OK
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full min-h-[42px] px-5 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+            >
+              OK
+            </button>
           </div>
         )}
 
-        {/* Step 1: Version Comparison Modal */}
         {phase === 'prompt' && (
-          <div className="p-5 sm:p-6 space-y-4">
-            <div className="flex items-start gap-3 min-w-0">
-              <div className="shrink-0">
-                <AppLogo size={40} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug truncate">
-                  AG File Manager
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Software Update Available
-                </p>
-              </div>
+          <div className="p-4 sm:p-5 space-y-3.5 w-full min-w-0 overflow-hidden">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug truncate">
+                New Update Available
+              </h2>
               {canDismiss && (
                 <button
                   type="button"
                   onClick={handleDismiss}
                   aria-label="Close"
-                  className="p-1.5 -mr-1 -mt-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  className="p-1.5 -mr-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
                 >
                   <X size={18} />
                 </button>
               )}
             </div>
 
-            <div className="space-y-2.5">
-              {/* Current Version Row */}
-              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 px-3.5 py-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                    Current Version
-                  </span>
-                  <span className="text-xs font-mono font-medium text-slate-700 dark:text-slate-300 tabular-nums">
-                    Build #{effectiveCurrentCode}
-                  </span>
+            <div className="space-y-2.5 w-full min-w-0">
+              {/* Current Version: single non-wrapping line */}
+              <div className="w-full min-w-0 overflow-hidden rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 px-3 py-2.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">
+                  Current Version
                 </div>
-                <div className="mt-1 flex items-baseline justify-between gap-2">
-                  <span className="text-sm font-medium text-slate-800 dark:text-slate-200 truncate">
-                    AG File Manager v{effectiveCurrentName}
-                  </span>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0 tabular-nums">
-                    {currentTimestampLabel}
-                  </span>
-                </div>
+                <p className="text-[11px] sm:text-xs font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap truncate tabular-nums">
+                  Easy File Manager &bull; v{effectiveCurrentName} &bull; Updated on {currentDateLabel}
+                </p>
               </div>
 
-              {/* New Version Row with subtle highlight/blink badge */}
-              <div className="rounded-xl bg-blue-50/90 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800/80 px-3.5 py-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-300">
-                      New Version
-                    </span>
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold uppercase tracking-wider animate-pulse">
-                      New
-                    </span>
-                  </div>
-                  <span className="text-xs font-mono font-semibold text-blue-700 dark:text-blue-300 tabular-nums">
-                    Build #{targetVersionCode}
+              {/* New Version */}
+              <div className="w-full min-w-0 overflow-hidden rounded-xl bg-blue-50/90 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800/80 px-3 py-2.5">
+                <div className="flex items-center justify-between gap-2 min-w-0 mb-1">
+                  <span className="text-[11px] font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-300 truncate">
+                    New Version
+                  </span>
+                  <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold uppercase tracking-wider shrink-0">
+                    New
                   </span>
                 </div>
-                <div className="mt-1 flex items-baseline justify-between gap-2">
-                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                    AG File Manager v{targetVersionName}
-                  </span>
-                  <span className="text-[11px] text-blue-700/80 dark:text-blue-300/80 shrink-0 tabular-nums">
-                    {remoteTimestampLabel}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-2 pt-0.5">
-              <button
-                type="button"
-                onClick={startDownload}
-                className="w-full min-h-[42px] px-5 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors inline-flex items-center justify-center gap-2"
-              >
-                <Download size={16} />
-                <span>Update</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleForceRefresh()}
-                disabled={refreshingCache}
-                className="w-full min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
-              >
-                <RefreshCw size={13} className={refreshingCache ? 'animate-spin' : ''} />
-                <span>Force Refresh Web App (Clear Cache)</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Step 2: In-App Download Progress Modal */}
-        {phase === 'downloading' && (
-          <div className="p-5 sm:p-6 space-y-4">
-            <div className="flex items-start gap-3 min-w-0">
-              <div className="shrink-0">
-                <AppLogo size={38} />
-              </div>
-              <div className="min-w-0 flex-1">
-                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug">
-                  Downloading Update APK
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                  {targetFilename}
+                <p className="text-[11px] sm:text-xs font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap truncate tabular-nums">
+                  v{targetVersionName} &bull; Updated on {remoteDateLabel}
                 </p>
               </div>
             </div>
 
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 tabular-nums">
-                <span>Saving to Downloads/{targetFilename}</span>
-                <span className="font-semibold text-blue-600 dark:text-blue-400 shrink-0">
-                  {percent}%
-                </span>
-              </div>
-              <div className="h-2.5 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
-                <div
-                  className="h-full bg-blue-600 transition-all duration-150"
-                  style={{ width: `${percent}%` }}
-                />
-              </div>
-              <div className="flex items-center justify-between gap-2 text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                <span>
-                  {downloadedMb} MB{totalMb ? ` / ${totalMb} MB` : ''}
-                </span>
-                <span>v{targetVersionName}</span>
-              </div>
-            </div>
-
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={handleCancelDownload}
-                className="w-full min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 transition-colors"
-              >
-                Cancel
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={startDownload}
+              className="w-full min-h-[42px] px-5 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+            >
+              Update
+            </button>
           </div>
         )}
 
-        {/* Step 3: Downloaded Ready Modal */}
-        {phase === 'ready' && (
-          <div className="p-5 sm:p-6 space-y-4">
-            <div className="flex items-start gap-3 min-w-0">
+        {phase === 'downloading' && (
+          <div className="p-4 sm:p-5 space-y-3.5 w-full min-w-0 overflow-hidden">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug truncate">
+                New Update Available
+              </h2>
+            </div>
+
+            <div className="w-full min-w-0 overflow-hidden rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 p-3.5 space-y-2.5 box-border">
+              <div className="flex items-center justify-between gap-2 w-full min-w-0 text-xs">
+                <span className="font-medium text-slate-700 dark:text-slate-300 truncate min-w-0">
+                  Downloading v{targetVersionName}...
+                </span>
+                <span className="font-semibold text-blue-600 dark:text-blue-400 shrink-0 whitespace-nowrap tabular-nums">
+                  {clampedPercent}%
+                </span>
+              </div>
+
+              <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+                <div
+                  className="h-full bg-blue-600 transition-all duration-150"
+                  style={{ width: `${clampedPercent}%` }}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 w-full min-w-0 text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                <span className="truncate min-w-0">
+                  {downloadedMb} MB{totalMb ? ` / ${totalMb} MB` : ''}
+                </span>
+                <span className="shrink-0 whitespace-nowrap">v{targetVersionName}</span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleCancelDownload}
+              className="w-full min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 transition-colors"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
+        {phase === 'installed' && (
+          <div className="p-4 sm:p-5 space-y-4 w-full min-w-0 overflow-hidden">
+            <div className="flex items-center gap-3 min-w-0">
               <div className="shrink-0 w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
                 <CheckCircle2 size={22} />
               </div>
               <div className="min-w-0 flex-1">
-                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug">
-                  Update File Downloaded!
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug truncate">
+                  Update Complete
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                  AG File Manager v{targetVersionName} (Build #{targetVersionCode})
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums mt-0.5">
+                  Easy File Manager &bull; v{targetVersionName}
                 </p>
               </div>
-              {canDismiss && (
-                <button
-                  type="button"
-                  onClick={handleDismiss}
-                  aria-label="Close"
-                  className="p-1.5 -mr-1 -mt-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                >
-                  <X size={18} />
-                </button>
-              )}
             </div>
 
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/70 p-3.5 space-y-1.5">
-              <div className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 min-w-0">
-                <FolderCheck size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span className="truncate font-mono">Downloads/{savedFileName}</span>
-              </div>
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 tabular-nums pl-6">
-                <span>Saved in device storage</span>
-                <span>{finalSizeBytes > 0 ? formatBytes(finalSizeBytes, 2) : 'APK Ready'}</span>
-              </div>
-            </div>
-
-            <div className="space-y-2 pt-0.5">
-              <button
-                type="button"
-                onClick={() => launchNativeOrSimulatedInstall()}
-                className="w-full min-h-[42px] px-5 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
-              >
-                Install Update
-              </button>
-              <button
-                type="button"
-                onClick={startDownload}
-                className="w-full min-h-[38px] px-4 py-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 transition-colors"
-              >
-                Re-download APK
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={handleOpenAfterInstall}
+              className="w-full min-h-[42px] px-5 py-2 rounded-xl text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+            >
+              Open
+            </button>
           </div>
         )}
 
         {phase === 'permission_prompt' && (
-          <div className="p-5 sm:p-6 space-y-4">
+          <div className="p-4 sm:p-5 space-y-4 w-full min-w-0 overflow-hidden">
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 leading-snug">
               Install Permission Required
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              Allow AG File Manager to install updates from this source to continue.
+              Allow Easy File Manager to install updates from this source to continue.
             </p>
             <div className="flex items-center justify-end gap-2.5 pt-1">
               {!isMandatory && (
                 <button
                   type="button"
-                  onClick={() => setPhase('ready')}
+                  onClick={handleDismiss}
                   className="min-h-[40px] px-4 py-2 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
                   Cancel
@@ -753,11 +674,11 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         )}
 
         {phase === 'signature_conflict' && (
-          <div className="p-5 sm:p-6 space-y-4">
+          <div className="p-4 sm:p-5 space-y-4 w-full min-w-0 overflow-hidden">
             <h2 className="text-base font-semibold text-amber-600 dark:text-amber-400 leading-snug">
               Reinstall Required Once
             </h2>
-            <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+            <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed break-words">
               {errorMessage}
             </p>
             <div className="flex items-center justify-end gap-2.5 pt-1">
@@ -782,11 +703,11 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
         )}
 
         {phase === 'error' && (
-          <div className="p-5 sm:p-6 space-y-4">
+          <div className="p-4 sm:p-5 space-y-4 w-full min-w-0 overflow-hidden">
             <h2 className="text-base font-semibold text-rose-600 dark:text-rose-400 leading-snug">
-              Update Failed
+              Update Error
             </h2>
-            <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+            <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed break-words">
               {errorMessage}
             </p>
             <div className="flex items-center justify-end gap-2.5">
